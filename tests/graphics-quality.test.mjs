@@ -269,10 +269,12 @@ function hostFixture() {
     city: { updateSceneCulling: noop }, scene: { add: () => calls.push('attach') }, sceneMRT: {},
     updateWorldView: noop, savePlayerState: noop, promptDevice: 'keyboard', lightBoundary: null, lightNotice: null,
     scheduleViewportResize: () => calls.push('resize'),
+    parkMapTargets: () => calls.push('park-map'),
     listen: (element, type, fn) => { assert.equal(element, control); listeners.set(type, fn); },
     setGameUIEnabled: noop, startupPreparation: { abort: noop }, stopRuntime: async () => {}, releaseAppearanceCaches: noop
   };
   const runtime = evaluate(`let rendererBusy = false, stopped = false, pageAway = false, runtimeCompile = null;
+    let mapRenderWork = null, mapRestoreWork = null, viewRevision = 0;
     let rendererInit = null, compileWork = null, firstFrameWork = null, riderPreparationWork = null;
     let dirtyView = false, lastOwner = null, lifecycleReady = false, currentFps = 0;
     let windowFocused = true, bookingSuspended = false, bookingClearancePending = false;
@@ -325,15 +327,15 @@ test('hidden/page-away and input-changed owners defer quality until a visible su
   f.graphics.dispose();
 });
 
-test('FPS-skipped frames retain effects while dirty menu/map frames apply quality without advancing riding', () => {
+test('FPS-skipped frames retain effects; menu applies quality, opaque map defers it without advancing riding', () => {
   const f = hostFixture(); f.step(0); f.step(10);
   assert.equal(f.pipelines[0].renders, 1); assert.equal(f.sizes.length, 1);
   const ridingSteps = f.calls.filter(call => call === 'simulation').length;
   f.env.gameMenu.isOpen = true; f.change('low'); f.step(15);
   assert.equal(f.graphics.value, 'low'); assert.equal(f.pipelines[1].renders, 1);
   f.env.gameMenu.isOpen = false; f.env.mapSystem.isFullMapOpen = true; f.change('high'); f.step(20);
-  assert.equal(f.graphics.value, 'high'); assert.equal(f.pipelines[0].renders, 2);
-  f.step(25); assert.equal(f.pipelines[0].renders, 2, 'unchanged frozen map draws no extra frame');
+  assert.equal(f.graphics.value, 'low'); assert.equal(f.pipelines[0].renders, 1);
+  f.step(25); assert.equal(f.pipelines[0].renders, 1, 'opaque map draws no world frame');
   assert.equal(f.calls.filter(call => call === 'simulation').length, ridingSteps);
   assert.deepEqual(f.failures, []); f.graphics.dispose();
 });

@@ -1077,9 +1077,22 @@ class NYCMapSystem {
     if (id !== null && this.fullCanvas && this.fullCanvas.hasPointerCapture(id)) this.fullCanvas.releasePointerCapture(id);
   }
 
-  toggleFullMap(open, { pointer = false } = {}) {
+  toggleFullMap(open, { pointer = false, restored = false, immediate = false } = {}) {
     open = Boolean(open);
+    if (open) this.pendingClose = null;
     if (open && this.enabled === false || open === this.isFullMapOpen) return;
+    // Keep the opaque modal, focus trap and map input owner until a full 3D frame
+    // is complete. Repeated close requests share one restore; reopening cancels it.
+    if (!open && !restored && !immediate && this.beforeClose) {
+      if (this.pendingClose) return this.pendingClose;
+      const work = Promise.resolve().then(() => this.beforeClose()).then(ready => {
+        if (this.pendingClose !== work || ready === false) return;
+        this.toggleFullMap(false, { pointer, restored: true });
+      });
+      this.pendingClose = work;
+      return work;
+    }
+    this.pendingClose = null;
     this.isFullMapOpen = open;
     this.resetGamepadInput();
     this.gamepadCursor = null;

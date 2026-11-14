@@ -168,6 +168,31 @@ function lifetime(code = source, dpr = 2) {
 }
 
 const dims = c => [c.width, c.height];
+test('map close keeps bitmap/input owner until restoration, shares repeated closes, and cancels stale intent', async () => {
+  const { map: m, full } = lifetime();
+  let release, restores = 0;
+  m.beforeClose = () => { restores++; return new Promise(resolve => { release = resolve; }); };
+  m.toggleFullMap(true);
+  const pending = m.toggleFullMap(false);
+  assert.equal(m.toggleFullMap(false), pending);
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(restores, 1); assert.equal(m.isFullMapOpen, true); assert.ok(full.width > 1);
+  m.toggleFullMap(true); release(true); await pending;
+  assert.equal(m.isFullMapOpen, true, 'reopen invalidates an old close');
+  const next = m.toggleFullMap(false); await Promise.resolve(); await Promise.resolve();
+  release(true); await next;
+  assert.equal(m.isFullMapOpen, false); assert.deepEqual(dims(full), [1, 1]);
+});
+
+test('terminal immediate map close bypasses a pending fence and prevents late focus/close', async () => {
+  const { map: m } = lifetime(); let release;
+  m.beforeClose = () => new Promise(resolve => { release = resolve; });
+  m.toggleFullMap(true); const work = m.toggleFullMap(false);
+  await Promise.resolve(); await Promise.resolve();
+  m.toggleFullMap(false, { immediate: true });
+  assert.equal(m.isFullMapOpen, false);
+  release(true); await work; assert.equal(m.isFullMapOpen, false);
+});
 test('full-map close drops both bitmaps and label bounds; reopening retains view/search and rebuilds once', () => {
   const h = lifetime(), m = h.map;
   m.searchHighlight = 'Market'; m.viewCenterX = -200; m.viewCenterZ = 700; m.viewZoom = .9;

@@ -149,6 +149,15 @@ peaks remain mixed. Certification adds one startup pass (about 0.14 seconds in o
 reads or reuploads can restore CPU copies and incur reconstruction work. The owner deferred fresh phone testing for
 this update until publication; the earlier successful sessions describe the preceding versions.
 
+The map-target update parks screen-sized 3D scene/effect targets while the full map covers them. In Chromium phone
+emulation at Medium/75, the observed nominal native target allocation falls **25.97 MiB on WebGL2 /25.26 MiB on
+WebGPU** while the map is open. Map detail stays unchanged. Rotation avoids recreating those parked targets; closing
+waits for a completed 3D view at the latest size, graphics choice and checked destination before revealing riding.
+This moves target reconstruction to close and can add a short interaction delay. All24 selected first-restored day/night
+comparisons match exactly across Full/Light and both backends. These are nominal allocations and scoped visual checks,
+not physical-phone memory or a guaranteed lower whole-browser peak: separate unmodified-process results remain mixed.
+The owner approved publication and deferred this candidate's phone check to the published build.
+
 The porting follow-up corrects destination location labels, removes invented opposite-shore night reflections and
 preserves the Light horizon's true outer endpoints. Complex intersections now give each approach group its own full
 signal phase, shared by vehicle behavior, pedestrian WALK timing, visible lights and horn eligibility. Ordinary
@@ -239,16 +248,16 @@ This is an early release. Known issues include:
   They later accepted the published paint-style build after phone play, with duration, backend and detailed cases
   unspecified. They subsequently reported no apparent issues after playing the published support-index construction
   update; duration, backend and detailed cases were again unspecified.
-  That feedback predates the CPU source-copy update, whose fresh phone check is deferred to the published build.
+  That feedback predates the CPU source-copy and map-target updates; their fresh phone checks are deferred to the published builds.
 - **iOS viewport recovery:** during that session, one corner-zoom/page-shift incident immediately corrected itself.
   This supports the existing recovery fix; it does not mean the initial jump can never occur. Report persistent offsets.
 - **Other phones, tablets and foldables:** emulated layouts do not establish physical-device stability. Android,
   foldable transitions and sustained-play/thermal behavior still need review. Lower graphics settings are not a guaranteed remedy.
-- **Firefox:** prior Linux WebGL2 checks pass. Experimental Linux Firefox WebGPU can run out of memory and stall at the
-  first frame after falling back to WebGL2. Fresh Firefox testing was explicitly waived for the compact-support,
-  porting-follow-up, paint-style, support-index construction and CPU source-copy releases;
-  current macOS behavior still needs confirmation. Report the actual backend and fallback URL rather than assuming
-  WebGPU succeeded.
+- **Firefox:** fresh isolated Linux Firefox157 WebGL2 checks pass for the map-target release, including native riding
+  and map parking/rotation/restoration at High/Medium/Low. Experimental Linux Firefox WebGPU again runs out of memory
+  and stalls at the first frame after falling back to WebGL2; this known failure remains unresolved. Fresh Firefox
+  testing was waived for several preceding releases, but was performed for this one. Current macOS behavior still
+  needs confirmation. Report the actual backend and fallback URL rather than assuming WebGPU succeeded.
 
 ## Feedback
 

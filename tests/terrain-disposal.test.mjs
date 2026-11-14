@@ -22,8 +22,9 @@ function deferred() {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function hostFixture({ compiling = false, failAfterGround = false } = {}) {
+function hostFixture({ compiling = false, transitioning = false, failAfterGround = false } = {}) {
   const events = [], errors = [], startupCompile = deferred(), runtimeCompile = deferred();
+  const mapRender = deferred(), mapRestore = deferred();
   let cleanup;
   const resource = name => ({ dispose: () => events.push(`${name}-dispose`) });
   const texture = { ...resource('texture'), isTexture: true };
@@ -52,6 +53,8 @@ function hostFixture({ compiling = false, failAfterGround = false } = {}) {
     renderer, rendererInit: Promise.resolve(), riderPreparationWork: null, firstFrameWork: null, worldTier: { light: false },
     compileWork: compiling ? renderer.compileAsync('startup') : null,
     runtimeCompile: compiling ? renderer.compileAsync('runtime') : null,
+    mapRenderWork: transitioning ? mapRender.promise : null,
+    mapRestoreWork: transitioning ? mapRestore.promise : null,
     ownedDisposals: [], THREE: { Scene },
     city: {
       LightingSystem: class { dispose() { events.push('lighting-dispose'); } },
@@ -74,7 +77,7 @@ function hostFixture({ compiling = false, failAfterGround = false } = {}) {
   const start = new Function(...Object.keys(env), `let stopped = false;
     ${stopSource}
     return async () => { ${groundSource} };`)(...Object.values(env));
-  return { start, stop: () => cleanup(), startupCompile, runtimeCompile, events, errors, failure };
+  return { start, stop: () => cleanup(), startupCompile, runtimeCompile, mapRender, mapRestore, events, errors, failure };
 }
 
 function assertDisposedInOrder(f) {
@@ -112,4 +115,13 @@ test('terrain registration survives failure immediately after ground before late
   assert.ok(!f.events.some(event => event.endsWith('-dispose')));
   await f.stop();
   assertDisposedInOrder(f);
+});
+
+test('terminal host disposal drains both map rendering and enclosing restoration before terrain/renderer', async () => {
+  const f = hostFixture({ transitioning: true });
+  await f.start(); const stopping = f.stop(); await tick();
+  assert.ok(!f.events.some(event => event.endsWith('-dispose')));
+  f.mapRender.resolve(); await tick();
+  assert.ok(!f.events.some(event => event.endsWith('-dispose')), 'enclosing restoration still owns the scene');
+  f.mapRestore.resolve(); await stopping; assertDisposedInOrder(f);
 });

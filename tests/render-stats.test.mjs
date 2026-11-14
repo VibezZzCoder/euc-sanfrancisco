@@ -215,7 +215,7 @@ function hostFixture(enabled = true) {
     nemesis: null, retireBookingSpawnProtection: noop, bookingScreen: { setSuspended: noop },
     city: { updateSceneCulling: noop, getLocationLabel: () => 'fixture' }, eucHud: { update: noop }, savePlayerState: noop, updateWorldView: noop,
     graphicsFailed: error => failures.push(error), promptDevice: 'keyboard', renderLocation: noop,
-    lightBoundary: null, lightNotice: null };
+    lightBoundary: null, lightNotice: null, parkMapTargets: noop };
   const runtime = new Function(...Object.keys(env), `
     let rendererBusy = false, stopped = false, pageAway = false, lastOwner = null, lifecycleReady = true;
     let windowFocused = true, bookingSuspended = false, bookingClearancePending = false, dirtyView = false;

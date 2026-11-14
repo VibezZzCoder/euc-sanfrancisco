@@ -36,6 +36,7 @@ import { createWorldTierPolicy } from './world-tier.js';
 import { loadLightTerrain, installLightTerrain } from './sf-light-data.js';
 import { buildLightTerrain } from './sf-light-terrain.js';
 import { createLightBoundaryReturn } from './sf-light-boundary.js';
+import { waitForRenderCompletion } from './render-completion.js';
 
 // Exploratory survey points, NOT accepted final staging. The intake is derived from the
 // surveyed desk point; every transfer and release is independently checked at runtime.
@@ -126,6 +127,7 @@ export async function initApp(startup) {
 
   let rendererInit = null, compileWork = null, runtimeCompile = null, firstFrameWork = null, riderPreparationWork = null;
   let rendererBusy = false, stopped = false, pageAway = false;
+  let mapRenderWork = null, mapRestoreWork = null, mapTargetsParked = false, mapClosing = false, viewRevision = 0;
   let stopRuntime = async () => {};
   const ownedDisposals = [];
   const startupPreparation = new AbortController();
@@ -172,7 +174,7 @@ export async function initApp(startup) {
     const runtimeStop = stopRuntime(); // close modals synchronously before boot focuses Retry
     try { await renderer.setAnimationLoop(null); } catch { /* Init may still be pending. */ }
     await runtimeStop;
-    for (const work of [rendererInit, riderPreparationWork, compileWork, runtimeCompile, firstFrameWork]) {
+    for (const work of [rendererInit, riderPreparationWork, compileWork, runtimeCompile, firstFrameWork, mapRenderWork, mapRestoreWork]) {
       try { await work; } catch { /* Failed work owns resources until settled. */ }
     }
     releaseAppearanceCaches(); // also covers cancellation before the active manager existed
@@ -430,7 +432,7 @@ export async function initApp(startup) {
   const chaseHud = nemesis ? new SfChaseHud(document) : null;
   const gamepadControls = new GamepadControls(controllerManager, cameraSystem, {
     onCycleRider: step => gameMenu?.browse(step),
-    onToggleMenu: () => { if (mapSystem.isFullMapOpen) mapSystem.toggleFullMap(false); gameMenu?.openPause(); },
+    onToggleMenu: openPauseAfterMap,
     onCycleCamera: cycleCamera,
     onToggleMap: () => mapSystem.toggleFullMap(!mapSystem.isFullMapOpen),
     onCloseMap: () => mapSystem.toggleFullMap(false),
@@ -476,7 +478,7 @@ export async function initApp(startup) {
     });
     document.getElementById('hud-active-camera').textContent = cameraSystem.getActivePreset().name;
     if (remember) viewPreferences.setCamera(cameraSystem.getActivePreset().id);
-    dirtyView = true;
+    dirtyView = true; viewRevision++;
   }
   function cycleCamera(step) {
     const index = CAMERA_PRESETS.findIndex(p => p.id === cameraSystem.activePresetId);
@@ -490,7 +492,7 @@ export async function initApp(startup) {
       button.setAttribute('aria-pressed', String(selected));
     });
     if (remember) viewPreferences.setTime(lightingSystem.activePresetId);
-    dirtyView = true;
+    dirtyView = true; viewRevision++;
   }
   function updateCommittedRider() {
     const entity = controllerManager.getActiveEntity();
@@ -509,6 +511,77 @@ export async function initApp(startup) {
   }
   const mapSystem = new city.NYCMapSystem({ controllerManager, cameraSystem, trafficSystem,
     allBlocks: cityBlocks.allBlocks, onToggle: open => { syncLifecycle(); if (open) mapSystem.setInputDevice(promptDevice); }, onTeleport: teleportTo });
+  mapSystem.beforeClose = () => restoreMapView().catch(error => { graphicsFailed(error); return false; });
+
+  async function openPauseAfterMap() {
+    if (mapSystem.isFullMapOpen) await mapSystem.toggleFullMap(false);
+    if (!stopped && !startup.failed) gameMenu?.openPause();
+  }
+
+  function parkMapTargets() {
+    if (mapRenderWork || rendererBusy || mapClosing || mapTargetsParked) return;
+    rendererBusy = true;
+    const work = (async () => {
+      try {
+        await waitForRenderCompletion(renderer);
+        if (stopped || startup.failed || !mapSystem.isFullMapOpen || mapClosing) return;
+        scenePass.setSize(1, 1);
+        graphics.current.park();
+        mapTargetsParked = true;
+      } finally {
+        if (mapRenderWork === work) mapRenderWork = null;
+        rendererBusy = false; scheduleViewportResize();
+      }
+    })();
+    mapRenderWork = work;
+    work.catch(graphicsFailed);
+  }
+
+  function restoreMapView() {
+    if (mapRestoreWork) return mapRestoreWork;
+    mapClosing = true;
+    const restore = (async () => {
+      if (mapRenderWork) await mapRenderWork;
+      if (runtimeCompile) await runtimeCompile;
+      // A resize/teleport/quality request during the fence invalidates that frame.
+      // Render the newest view behind the still-opaque map before releasing input.
+      do {
+        if (stopped || startup.failed) return false;
+        if (document.hidden || pageAway) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          continue;
+        }
+        applyViewportSize();
+        graphics.apply(graphicsPreference.value);
+        const revision = viewRevision;
+        rendererBusy = true;
+        const work = (async () => {
+          cameraSystem.update(0, elapsed);
+          const entity = controllerManager.getActiveEntity();
+          entity.prepareView?.(performance.now());
+          updateWorldView(elapsed);
+          city.updateSceneCulling(cameraSystem.camera.position);
+          renderPipeline.render();
+          await waitForRenderCompletion(renderer);
+        })();
+        mapRenderWork = work;
+        try { await work; } finally {
+          if (mapRenderWork === work) mapRenderWork = null;
+          rendererBusy = false;
+        }
+        if (stopped || startup.failed) return false;
+        if (document.hidden || pageAway) continue;
+        applyViewportSize();
+        if (revision !== viewRevision) continue;
+        mapTargetsParked = false;
+        graphicsLimit.dataset.quality = graphics.value;
+        graphicsLimit.removeAttribute('aria-busy');
+        return true;
+      } while (true);
+    })();
+    mapRestoreWork = restore.finally(() => { mapClosing = false; mapRestoreWork = null; });
+    return mapRestoreWork;
+  }
   mapSystem.chaser = nemesis; // The map reads only the officer's published presence and position.
   mapSystem.enabled = false;
   const lightNotice = worldTier.light ? document.getElementById('light-world-notice') : null;
@@ -548,6 +621,7 @@ export async function initApp(startup) {
     const previous = runtimeCompile;
     const work = (async () => {
       if (previous) await previous;
+      if (mapRenderWork) await mapRenderWork;
       if (signal.aborted || stopped) throw new DOMException('Compilation cancelled', 'AbortError');
       rendererBusy = true;
       renderStats?.reset();
@@ -602,9 +676,10 @@ export async function initApp(startup) {
     clearBookingSpawnProtection();
     controllerManager.setInputEnabled(false); gamepadControls.setEnabled(false); touchControls.setEnabled(false);
     gameMenu.dispose(); titleScreen.dispose(); cameraSystem._clearPointers();
-    if (mapSystem.isFullMapOpen) mapSystem.toggleFullMap(false);
+    if (mapSystem.isFullMapOpen) mapSystem.toggleFullMap(false, { immediate: true });
     mapSystem.enabled = false; setGameUIEnabled(false); audioSystem.dispose();
     await riderSelection.dispose();
+    try { await mapRestoreWork; await mapRenderWork; } catch { /* Drain restoration before the active rig. */ }
     try { await compileWork; } catch { /* Active rig must survive startup compilation. */ }
     await controllerManager.dispose();
   };
@@ -762,7 +837,8 @@ export async function initApp(startup) {
   listen(graphicsLimit, 'change', () => {
     if (graphicsPreference.set(graphicsLimit.value)) {
       graphicsLimit.setAttribute('aria-busy', 'true');
-      dirtyView = true; // Apply latest choice only, after compile ownership drains.
+       dirtyView = true; // Apply latest choice only, after compile ownership drains.
+       viewRevision++;
     }
   });
   // Preserve native button/select activation. Deliberate canvas activation restores riding focus.
@@ -789,8 +865,7 @@ export async function initApp(startup) {
       || gameMenu.isOpen || !['riding', 'map'].includes(current) || city.isTypingInField(event)) return;
     if (!['Escape', 'KeyP'].includes(event.code) || current === 'map' && event.code === 'Escape') return;
     if (event.code === 'Escape' && supportsPopover && popovers.some(pop => pop.matches(':popover-open'))) return;
-    if (current === 'map') mapSystem.toggleFullMap(false);
-    event.preventDefault(); event.stopImmediatePropagation(); gameMenu.openPause();
+    event.preventDefault(); event.stopImmediatePropagation(); void openPauseAfterMap();
   }, true);
   listen(window, 'keydown', event => {
     if (owner() !== 'riding' || event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey
@@ -830,7 +905,8 @@ export async function initApp(startup) {
   let resizePending = false;
   function applyViewportSize() {
     resizePending = false;
-    if (startup.failed || stopped || rendererBusy) return;
+    if (startup.failed || stopped) return;
+    if (rendererBusy) { viewRevision++; return; }
     const width = container.clientWidth, height = container.clientHeight;
     if (!(width > 0 && height > 0)) return;
     const hostChanged = width !== renderWidth || height !== renderHeight, scale = resolutionPreference.scale;
@@ -839,7 +915,7 @@ export async function initApp(startup) {
     }
     if (hostChanged || scale !== renderScale) {
       renderer.setDrawingBufferSize(width, height, drawingBufferRatio(width, height, scale));
-      renderWidth = width; renderHeight = height; renderScale = scale; dirtyView = true;
+      renderWidth = width; renderHeight = height; renderScale = scale; dirtyView = true; viewRevision++;
     }
     document.documentElement.style.setProperty('--hud-content-top',
       `${Math.ceil(document.getElementById('hud-toolbar').getBoundingClientRect().bottom) + 12}px`);
@@ -1031,6 +1107,7 @@ export async function initApp(startup) {
       eucHud.update(entity.controller, elapsed, promptDevice, entity.tricks?.label ?? ''); touchControls.setDown(entity.controller.crashed);
       if (nemesis) chaseHud.update(nemesis.hudView);
       if (riding && now >= nextPlayerSave) { savePlayerState(); nextPlayerSave = now + 5000; }
+      if (mapSystem.isFullMapOpen) { parkMapTargets(); return; }
       const renderFrame = !bookingClearancePending && ((riding || title || current === 'booking')
         && framePacer.shouldRender(now) || dirtyView || !warmedUp);
       if (renderFrame) {
