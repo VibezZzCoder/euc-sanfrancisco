@@ -291,10 +291,12 @@ The preview binds only to your own machine and serves the game files. Stop it wi
   test and source-of-truth form of the database.
 - `js/euc/` is generated; do not edit it. The base is EUC Thrills v1.1.0
   `5f45fff19b258e140833841ba2473069af751a12`, with six reviewed code files from
-  `d37efc07cddc0d76ff7aa585901710d357b8e5a1` (v1.4.0). With clean local checkouts of both:
+  `d37efc07cddc0d76ff7aa585901710d357b8e5a1` (v1.4.0). Red Rider, Trollina, FloWithZo, Adonisb2 and
+  Officer Dorkins use the character art from EUC Thrills v1.6.1 (`35ce848ec4c1fa40e3eb63e61eb312c48ba6416b`).
+  With clean local checkouts of all three:
 
   ```bash
-  node tools/vendor-euc.mjs --src ../EUC-thrills --donor ../EUC-thrills-latest --check
+  node tools/vendor-euc.mjs --src ../EUC-thrills --donor ../EUC-thrills-latest --art ../EUC-thrills-1.6.1 --check
   ```
 
 - three.js (one pinned commit) and the Inter and Overpass fonts are kept in the repository (`vendor/three/`,

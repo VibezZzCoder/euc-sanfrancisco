@@ -88,6 +88,11 @@ test('warm-up exposes both meshes without advancing director, sound or gameplay'
   const wait = cop.director.state.wait;
   assert.equal(cop.beginWarmup(3, 0, 4, 1), true);
   assert.equal(rig.visible, true); assert.equal(shadow.visible, true);
+  const tyre = rig.getObjectByName('euc-tyre');
+  assert.equal(tyre.visible, true);
+  assert.equal(tyre.castShadow, true);
+  assert.equal(tyre.material.colorWrite, false);
+  assert.equal(tyre.material.depthWrite, false);
   assert.equal(rig.rotation.y, 1); assert.equal(cop.audioView.present, false);
   cop.update(0.05, true); assert.equal(cop.director.state.wait, wait);
   assert.equal(cop.beginBooking(0, 0, 0), false);

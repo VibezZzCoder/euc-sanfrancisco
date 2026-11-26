@@ -39,7 +39,12 @@ function hoverRig() {
     }
     if (o.name === 'rider-paddle-mesh') paddle = o;
   });
-  rig.euc.tyre.visible = false;
+  // The ring replaces the tread visually. Keep the spinning tyre in the sun
+  // shadow pass without painting over the ring or occluding its exhaust.
+  rig.euc.tyre.castShadow = true;
+  rig.euc.tyre.material.colorWrite = false;
+  rig.euc.tyre.material.depthWrite = false;
+  for (const trim of rig.euc.tyre.children) trim.visible = false;
   const parts = new THREE.Group(); parts.name = 'nemesis-hover-parts'; rig.euc.group.add(parts);
   const glow = opacity => new THREE.MeshBasicMaterial({ color: 0x46c8ff, transparent: true, opacity,
     blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });

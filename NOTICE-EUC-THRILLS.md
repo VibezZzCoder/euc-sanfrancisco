@@ -180,12 +180,14 @@ Only the following six source files from the exact v1.4.0 donor,
 | `src/simulation/eucStepPrimitives.ts` | Required transition-state copy fields alongside existing NYC state. |
 | `src/simulation/world.ts` | Transition and at-rest recovery capability contracts, adapted for NYC location/elevation and checked fallen support. |
 
-Generated headers and `js/euc/MANIFEST.json` identify both revisions, donor selections, source hashes, output hashes,
+Red Rider, Trollina, FloWithZo, Adonisb2 and Officer Dorkins use the character art from EUC Thrills v1.6.1 (`35ce848ec4c1fa40e3eb63e61eb312c48ba6416b`). The exact source files and selected declarations are identified under `sources.art`. The same per-file rights and exceptions apply.
+
+Generated headers and `js/euc/MANIFEST.json` identify the revisions, donor selections, source hashes, output hashes,
 the actual eager/deferred graph and local adaptations. Do not hand-edit `js/euc/`; generation is owned by
 `tools/vendor-euc.mjs` and requires the exact public source snapshots. This is a focused code adaptation rather than
-a broad engine/source migration. The reviewed roster, appearance/mark closure and audio remain from the base
+a broad engine/source migration. The reviewed roster, marks and audio remain from the base
 snapshot, including **18 reviewed source audio entries / 17 installed WAVs**. The offroad tyre is unshipped. The
-generated graph contains **101 modules / 41 eager / 60 deferred**. The NPC look and paddle are restored for the
+generated graph contains **107 modules / 42 eager / 65 deferred**. The NPC look and paddle are restored for the
 SF Dorkins integration; the paddle is constructed for the cop only and his metadata remains outside the playable roster.
 The audio provenance identifies source treatment, not SF gameplay acceptance.
 Selected CPU-only pixel workers and bounded

@@ -10,6 +10,7 @@ licence information. Curated source releases retain these records independently 
 | Graphics quality | Selective NYC local donor `4a88f172d4c1725d52e64ae4442d76a1ca6eede9`, MIT © 2026 VibezZzCoder; [graphics-quality.json](graphics-quality.json) records donor identities and SF adaptations. |
 | EUC controller/eleven riders/assets | `VibezZzCoder/EUC-thrills@5f45fff19b258e140833841ba2473069af751a12`; `js/euc/MANIFEST.json`, generated per-file headers, `js/euc/LICENSE`, `NOTICE-EUC-THRILLS.md` and `audio/euc/PROVENANCE.md`. |
 | Focused later EUC code borrowing | `d37efc07cddc0d76ff7aa585901710d357b8e5a1`, only the six reviewed code files enumerated by `js/euc/MANIFEST.json`; no roster/asset migration. |
+| Character art | Red Rider, Trollina, FloWithZo, Adonisb2 and Officer Dorkins use the character art from EUC Thrills v1.6.1 (`35ce848ec4c1fa40e3eb63e61eb312c48ba6416b`). See [per-file source hashes and selections](../js/euc/MANIFEST.json). |
 | Three.js / local fonts | `vendor/MANIFEST.json`, Three pin `e27dfa95ae7f453b5d7a9a36ffdb563f7c9b529b`, MIT/OFL notices in `vendor/three/` and `fonts/`. |
 | SF geography | [data-sources.md](data-sources.md), [formats.md](formats.md), generated embedded source fields and retained offline tools/queries. |
 | Landmark/model reference citations | [landmarks/INDEX.md](landmarks/INDEX.md) and individual model/source notes, moved from upstream `docs/landmarks/`. Historical review conclusions are not SF EUC acceptance. |

@@ -53,7 +53,8 @@ scope from turning this code into an independent game.
    and relevant source validation when curating a public source repository. Update guides to describe your actual
    game and validate the exact distribution, not just the working source.
 
-The reviewed rider/asset snapshot is EUC Thrills v1.1.0 `5f45fff19b258e140833841ba2473069af751a12`; future source assets are
+Red Rider, Trollina, FloWithZo, Adonisb2 and Officer Dorkins use the character art from EUC Thrills v1.6.1 (`35ce848ec4c1fa40e3eb63e61eb312c48ba6416b`). The six v1.4.0 code selections are documented in `js/euc/MANIFEST.json`.
+The base rider/asset snapshot is EUC Thrills v1.1.0 `5f45fff19b258e140833841ba2473069af751a12`; future source assets are
 not automatically cleared. Do not seek or redistribute private reference photographs, permission records or concept
 packs. Public source/notices identify what was reused; new permission must come from the relevant rights holder.
 
