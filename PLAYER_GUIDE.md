@@ -10,7 +10,8 @@ To launch SF directly from a phone Home Screen, open its own game URL in the bro
 Add to Home Screen action. The city has its own icon and app scope; installation behavior varies by browser/device.
 
 1. Open the game or the local preview described in [README.md](README.md#run-it-locally). Wait for initialization to complete.
-2. Use **Choose rider / Change rider** to browse the eleven reviewed profiles. Confirm the named rider to prepare
+2. Use **Choose rider / Change rider** to browse the eleven reviewed profiles, each with the rider's portrait from
+   EUC Thrills' own rider chooser. Confirm the named rider to prepare
    their appearance and selected sounds; browsing alone does not change your committed rider.
 3. Activate **Ride**. Gameplay stays gated before that action. Audio unlocks following a real user gesture.
 4. Explore the city on an EUC. San Francisco's steep grades are intentional: allow room to brake on descents.

@@ -90,8 +90,14 @@ export class RiderSelection {
 
 /** One native modal with child views; native focus containment plus reversible explicit background inertness. */
 export class GameMenu {
-  constructor({ root, riders, specs, getRider, canOpen, onChange, onConfirm, onCancel, onReload, onLeave, onActivity = () => {} }) {
+  constructor({ root, riders, specs, getRider, canOpen, onChange, onConfirm, onCancel, onReload, onLeave, onActivity = () => {},
+    portraits = null }) {
     Object.assign(this, { root, riders, specs, getRider, canOpen, onChange, onConfirm, onCancel, onReload, onLeave, onActivity });
+    // portraits: optional () => Promise of the portrait helper (js/rider-portraits.js). Asked for on the picker's first
+    // opening only; on failure the picker keeps its colour swatches. Nothing of it exists before that opening.
+    this.loadPortraits = portraits;
+    this.portraits = null;
+    this.detailPortrait = null;
     this.view = null;
     this.parent = null;
     this.state = 'idle';
@@ -113,11 +119,15 @@ export class GameMenu {
       button.className = 'rider-option';
       button.setAttribute('aria-label', specs[id].name);
       const swatch = document.createElement('span');
+      // Face slot: the colour swatch until the portraits arrive, then the rider's portrait over it.
+      const face = document.createElement('span');
+      face.className = 'rider-face'; face.setAttribute('aria-hidden', 'true');
+      face.style.setProperty?.('--rider-ink', specs[id].swatch);
       swatch.className = 'rider-swatch'; swatch.style.backgroundColor = specs[id].swatch;
-      swatch.setAttribute('aria-hidden', 'true');
+      face.append(swatch);
       const name = document.createElement('span'); name.className = 'rider-option-name'; name.textContent = specs[id].name;
       const active = document.createElement('span'); active.className = 'rider-active';
-      button.append(swatch, name, active);
+      button.append(face, name, active);
       button.addEventListener('click', () => this.highlight(id));
       button.addEventListener('focus', () => this.highlight(id));
       this.list.append(button);
@@ -137,6 +147,8 @@ export class GameMenu {
     window.addEventListener('keydown', this.onKey, true);
     window.addEventListener('keyup', this.onKey, true);
     this.reset = () => { this.keys.clear(); this.blocked.clear(); this.activation.clear(); this.resetPad(); };
+    this.onResize = () => { if (this.view === 'picker') this.portraits?.repaint(); };
+    window.addEventListener('resize', this.onResize);
     window.addEventListener('blur', this.reset);
     document.addEventListener('visibilitychange', this.reset);
   }
@@ -157,6 +169,42 @@ export class GameMenu {
     // A cancelled preparation left its options disabled. Enable them before requesting native focus.
     this.render();
     this.show('picker', `rider-option-${this.highlighted}`);
+    this.showPortraits();
+  }
+
+  // The picker's first opening imports the portraits, once; a later opening repaints the marks at the current size.
+  showPortraits() {
+    if (this.portraits) { this.portraits.repaint(); return; }
+    if (!this.loadPortraits || this.portraitsRequested) return;
+    this.portraitsRequested = true;
+    Promise.resolve().then(() => this.loadPortraits())
+      .then(async art => (await art?.ready?.()) ? art : null)
+      .catch(() => null)
+      .then(art => {
+        if (!art || this.disposed) return;
+        this.portraits = art;
+        for (const button of this.options) {
+          const portrait = art.build(button.dataset.riderOption);
+          if (!portrait) continue;
+          button.querySelector('.rider-face')?.append(portrait);
+          button.dataset.portrait = 'true';
+        }
+        this.renderedPortrait = null;
+        this.render();
+      });
+  }
+
+  // One profile portrait at a time: the highlighted rider's; the previous one is released.
+  renderDetailPortrait() {
+    const slot = this.root.querySelector('#rider-detail-portrait');
+    if (!slot || !this.portraits || this.renderedPortrait === this.highlighted) return;
+    const portrait = this.portraits.build(this.highlighted);
+    if (!portrait) return;
+    this.portraits.release(this.detailPortrait);
+    slot.replaceChildren(portrait);
+    slot.hidden = false;
+    this.detailPortrait = portrait;
+    this.renderedPortrait = this.highlighted;
   }
 
   browse(step) {
@@ -217,6 +265,7 @@ export class GameMenu {
     setText('rider-style-note', this.highlighted === 'drunkard'
       ? 'Same speed, grip and brakes. Adds a hands-off weave, sway and the occasional stumble.'
       : 'Your look, your wheel. The same speed, grip and brakes for every rider.');
+    this.renderDetailPortrait();
     if (this.renderedRider !== this.highlighted) {
       const detail = this.root.querySelector('.rider-detail');
       if (detail) detail.scrollTop = 0;
@@ -377,7 +426,9 @@ export class GameMenu {
   }
 
   dispose() {
+    this.disposed = true;
     this.close({ restoreFocus: false }); this.reset();
+    window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKey, true);
     window.removeEventListener('keyup', this.onKey, true);
     window.removeEventListener('blur', this.reset);

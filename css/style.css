@@ -56,7 +56,9 @@ html, body {
   font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-user-select: none; /* older iOS Safari reads only the prefixed property */
   user-select: none;
+  -webkit-touch-callout: none;
   overscroll-behavior: none;
 }
 
@@ -1227,7 +1229,9 @@ body.hud-minimized .icon-show {
   color: var(--text);
   font: inherit;
   font-size: 13.5px;
+  -webkit-user-select: text;
   user-select: text;
+  -webkit-touch-callout: default;
 }
 
 .fullmap-search::placeholder {
@@ -1471,7 +1475,7 @@ body.touch-enabled .weather-control { height: 44px; }
 #startup-error[hidden] { display: none; }
 #startup-error { margin-top: 18px; max-width: 440px; font-size: 13px; line-height: 1.6; }
 #startup-retry { min-height: 44px; padding: 8px 24px; margin: 12px; background: var(--taxi); color: var(--taxi-ink); border-radius: 10px; font-weight: 700; }
-.startup-details { text-align: left; margin-top: 12px; user-select: text; }
+.startup-details { text-align: left; margin-top: 12px; -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 .startup-details summary { min-height: 44px; cursor: pointer; }
 #startup-detail { max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
 #loading-overlay.has-error .loader-track { display: none; }
@@ -1537,11 +1541,23 @@ body.title-open.game-menu-open .title-head, body.title-open.game-menu-open .titl
 .game-menu #rider-current { color: var(--text-2); font-size: 12px; margin: 8px 0 0; }
 .rider-picker-body { display: grid; grid-template-columns: minmax(0,.95fr) minmax(0,1.1fr); min-height: 0; border-block: 1px solid var(--divider); }
 .rider-options { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 10px; scrollbar-width: thin; scrollbar-color: #ffffff3d transparent; }
-.game-menu .rider-option { display: grid; grid-template-columns: 13px minmax(0,1fr) auto; min-height: 48px; gap: 10px; align-items: center; text-align: left; margin: 0 0 5px; padding: 10px; border-color: transparent; background: transparent; border-radius: 10px; font-size: 13px; }
+.game-menu .rider-option { display: grid; grid-template-columns: 34px minmax(0,1fr) auto; min-height: 48px; gap: 10px; align-items: center; text-align: left; margin: 0 0 5px; padding: 6px 10px 6px 7px; border-color: transparent; background: transparent; border-radius: 10px; font-size: 13px; }
 .game-menu .rider-option:hover { background: #ffffff0f; }
 .game-menu .rider-option[aria-pressed='true'] { border-color: #ffc21a99; background: #ffc21a17; }
 .game-menu .rider-option:focus-visible, .game-menu[data-pad-focus='true'] .rider-option:focus { outline-offset: -3px; }
 .rider-swatch { width: 12px; height: 12px; border: 1px solid #fff9; border-radius: 50%; }
+/* Rider faces: EUC Thrills' own chooser portraits (js/rider-portraits.js), the 96-unit drawings in a square tile on the
+   panel glass, the rider's colour as a thin underline; the swatch dot shows until the portraits arrive. */
+.rider-face { position: relative; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; overflow: hidden;
+  background: #ffffff0d; box-shadow: inset 0 0 0 1px #ffffff1a, inset 0 -2px 0 var(--rider-ink, transparent); }
+.game-menu .rider-option[data-portrait] .rider-swatch { display: none; }
+.rider-portrait { position: absolute; inset: 0; display: block; pointer-events: none; }
+.rider-portrait svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }
+.rider-portrait-mark { position: absolute; display: block; }
+.rider-detail-portrait { position: relative; float: right; width: 104px; height: 104px; margin: 0 0 10px 14px; border-radius: 14px; overflow: hidden;
+  background: #ffffff0d; box-shadow: inset 0 0 0 1px #ffffff1a; }
+.rider-detail-portrait[hidden] { display: none; }
+.rider-wheel { clear: both; }
 .rider-active { color: var(--taxi); font-size: 10px; font-weight: 500; }
 .rider-detail { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px; border-left: 1px solid var(--divider); background: #0000001a; scrollbar-width: thin; }
 .game-menu .rider-detail-kicker { margin: 0 0 10px; color: var(--text-3); font-size: 10px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase; }
@@ -1691,7 +1707,7 @@ body.touch-enabled #fog-preset { width: 96px; font-size: 11px; }
 .fullmap-gamepad-cursor::after { height: 8px; width: 2px; }
 .fullmap-gamepad-cursor[hidden] { display: none; }
 #fullmap-search-summary { color: var(--text-2); padding: 5px 8px; font-size: 11px; }
-.fullmap-credits { position: absolute; left: var(--safe-left); bottom: var(--safe-bottom); width: 320px; max-width: calc(100% - var(--safe-left) - var(--safe-right)); max-height: 28dvh; overflow-y: auto; overscroll-behavior: contain; padding: 10px 14px; font-size: 10px; line-height: 1.6; color: var(--text-2); user-select: text; }
+.fullmap-credits { position: absolute; left: var(--safe-left); bottom: var(--safe-bottom); width: 320px; max-width: calc(100% - var(--safe-left) - var(--safe-right)); max-height: 28dvh; overflow-y: auto; overscroll-behavior: contain; padding: 10px 14px; font-size: 10px; line-height: 1.6; color: var(--text-2); -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 .fullmap-credits a { color: var(--text); }
 .fullmap-status { white-space: normal; overflow-wrap: anywhere; }
 .fullmap-action-status { display: block; color: var(--taxi); }
@@ -1723,8 +1739,10 @@ body.touch-enabled #fog-preset { width: 96px; font-size: 11px; }
   .game-menu .picker-head h2 { font-size: 23px; }
   .rider-picker-body { grid-template-columns: 1fr; grid-template-rows: minmax(88px,.8fr) minmax(0,1.4fr); }
   .rider-options { padding: 7px 12px; }
-  .game-menu .rider-option { min-height: 44px; margin-bottom: 2px; padding-block: 8px; }
+  .game-menu .rider-option { min-height: 44px; margin-bottom: 2px; padding-block: 5px; grid-template-columns: 32px minmax(0,1fr) auto; }
+  .rider-face { width: 32px; height: 32px; }
   .rider-detail { border-left: 0; border-top: 1px solid var(--divider); padding: 14px 18px; }
+  .rider-detail-portrait { width: 76px; height: 76px; margin: 0 0 6px 12px; border-radius: 12px; }
   .rider-detail h3 { font-size: 20px; margin-bottom: 8px; }
   .rider-wheel { margin-top: 12px; padding-top: 10px; }
   .picker-foot { padding: 12px 16px; }
@@ -1803,6 +1821,9 @@ body.touch-enabled #fog-preset { width: 96px; font-size: 11px; }
   .picker-head { padding: 12px 18px 10px; }
   .game-menu .picker-head h2 { font-size: 21px; }
   .rider-detail { padding: 12px 16px; }
+  .game-menu .rider-option { grid-template-columns: 30px minmax(0,1fr) auto; padding-block: 5px; }
+  .rider-face { width: 30px; height: 30px; }
+  .rider-detail-portrait { width: 72px; height: 72px; margin: 0 0 6px 12px; border-radius: 12px; }
   .picker-foot { padding: 10px 16px; }
   .game-menu #rider-status { min-height: 0; margin-bottom: 7px; }
   .map-controls { top: calc(var(--safe-top) + 62px); bottom: auto; flex-direction: row; translate: none; }

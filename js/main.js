@@ -18,7 +18,7 @@ import { releaseAppearanceCaches } from './euc/render/appearanceLoader.js';
 import { PLAYABLE_RIDERS, RIDERS, isPlayableRider } from './euc-roster.js';
 import { GameMenu, RiderSelection, MAIN_MENU_URL, menuOwner } from './game-menu.js';
 import { EucHud, formatSpeed } from './euc-hud.js';
-import { renderHudControls, bindHudSelectFocus } from './hud-controls.js';
+import { renderHudControls, bindHudSelectFocus, bindSecondFingerTaps } from './hud-controls.js';
 import { TitleScreen } from './title-screen.js';
 import { createViewPreferences } from './view-preferences.js';
 import { createPlayerState } from './player-state.js';
@@ -650,6 +650,8 @@ export async function initApp(startup) {
     onChange: () => { closePopovers(); titleScreen?.resetInput(); syncLifecycle(); },
     onConfirm: id => riderSelection.prepare(id), onCancel: () => riderSelection.cancel(),
     onActivity: () => setPromptDevice('gamepad'),
+    // EUC Thrills' own chooser portraits: imported on the first opening of the picker, never at start-up.
+    portraits: () => import('./rider-portraits.js').then(module => module.createRiderPortraits()),
     onReload: () => {
       savePlayerState(); riderSelection.cancel();
       const url = new URL(location.href); url.searchParams.set('rider', controllerManager.getActiveEntity().riderId);
@@ -845,6 +847,10 @@ export async function initApp(startup) {
   for (const control of [fpsLimit, resolutionLimit, graphicsLimit, fogSelect]) {
     bindHudSelectFocus(control, () => controllerManager.resetInput(), listen);
   }
+  // A second thumb's tap on a HUD, menu or map button gets no click from phone browsers while another finger is down.
+  const secondFingerTaps = bindSecondFingerTaps(document, listen);
+  for (const type of ['blur', 'resize', 'pagehide']) listen(window, type, () => secondFingerTaps.reset());
+  listen(document, 'visibilitychange', () => { if (document.hidden) secondFingerTaps.reset(); });
   // Keep keyboard activation focus; return pointer-activated HUD buttons to riding input.
   listen(document, 'click', event => {
     const button = event.target instanceof Element ? event.target.closest('button') : null;

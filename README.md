@@ -27,7 +27,9 @@ intentional, so leave room to brake on descents. Simple tricks are optional extr
 
 Choose from eleven reviewed riders: **Cool Rider, Trollina, Red Rider, Adonisb2, Maribel Vargas, Wheel in Motion,
 The Drunkard, FloWithZo, Seal on a Wheel, Wyldist and Gnarwheel**. Each has their own look, wheel and mapped crash
-sounds. Browse profiles, then confirm a rider; browsing does not load the whole roster. City brands are fictional or
+sounds. Browse profiles, then confirm a rider; browsing does not load the whole roster. Each profile shows the rider's
+portrait from EUC Thrills' own rider chooser, loaded only when the picker first opens; three of them carry the Maribel
+Vargas, Wheel in Motion and Gnarwheel marks under those riders' existing terms. City brands are fictional or
 generic. Reviewed participant marks, including Wyldist's separately owned SMLS sleeve mark, are the narrow
 owner-approved exception. Street, district and landmark names are kept as place names. See the
 [rights notice](NOTICE-EUC-THRILLS.md).
