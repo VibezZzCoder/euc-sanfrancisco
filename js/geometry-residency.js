@@ -83,6 +83,159 @@ function ordinary(mesh) {
     && !(Array.isArray(mesh.material) ? mesh.material : [mesh.material]).some(m => m?.wireframe);
 }
 
+/**
+ * Opt-in for a site builder: flag every ordinary (non-instanced) mesh geometry under `root` as construction-static
+ * (`userData.sfStaticGeometry`), bounds computed first. Only for geometry that nothing rewrites, re-LODs from its
+ * CPU copy, merges or reads back after the city is built. Dynamic/stream-usage attributes (e.g. an index rewritten
+ * at the draw) are never released by the owner, so a geometry whose only rewritten part is such an index qualifies.
+ * Returns the number of geometries flagged.
+ */
+export function markStaticGeometry(root) {
+  let n = 0;
+  root?.traverse(mesh => {
+    if (!mesh.isMesh || mesh.isInstancedMesh || mesh.isSkinnedMesh || mesh.isBatchedMesh) return;
+    const g = mesh.geometry;
+    if (!g?.isBufferGeometry || g.isInstancedBufferGeometry || g.attributes.position?.array.length === 0) return;
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    if (!g.boundingBox) g.computeBoundingBox();
+    g.userData[STATIC_GEOMETRY] = true; n++;
+  });
+  return n;
+}
+
+/**
+ * Phone memory: drop the 2D backing store of every canvas texture in the built scene once the GPU has it.
+ * Site builders paint signs, plaques and ground atlases into canvases once and never redraw them; WebKit counts
+ * each canvas backing (width × height × 4 bytes) toward the tab's memory. The canvas is shrunk to 1×1 in a
+ * microtask after its last known texture's first upload (pinned Three reads the image size for accounting right
+ * after onUpdate). A texture is never uploaded again unless its version changes, so the GPU copy stays as drawn.
+ * Opt out with texture.userData.sfLiveCanvas = true for a canvas that is redrawn later (none is today). Textures
+ * first created after this call are not seen. `?geocopies=keep` keeps every canvas.
+ */
+// Light (phone) world: large canvases (both sides at least 256 px, at least 512×256) are drawn at half size before
+// their first upload, a quarter of the texture bytes. Those are ground and atlas paintings (Twin Peaks, the Presidio
+// banks, the Palace lagoon, the Wharf's crab wheel, the Golden Gate detail); signs and plaques are smaller and keep
+// their size, so their lettering is unchanged. A canvas whose texture is already uploaded, or that is live, is left, as
+// is one whose texture opts out with `userData.sfKeepResolution` (the crab wheel's lettering, Twin Peaks' lane lines).
+const HALVE_MIN_SIDE = 256, HALVE_MIN_AREA = 512 * 256;
+function halveBeforeUpload(canvas, entry) {
+  if ([...entry.textures].some(t => t.userData?.sfKeepResolution === true)) return false;
+  if (canvas.width < HALVE_MIN_SIDE || canvas.height < HALVE_MIN_SIDE || canvas.width * canvas.height < HALVE_MIN_AREA) return false;
+  const copy = document.createElement('canvas');
+  copy.width = canvas.width; copy.height = canvas.height;
+  const from = copy.getContext('2d'), to = canvas.getContext('2d');
+  if (!from || !to) return false; // a canvas owned by another context kind stays as it is
+  from.drawImage(canvas, 0, 0);
+  canvas.width >>= 1; canvas.height >>= 1; // clears the canvas and its state
+  to.imageSmoothingEnabled = true; to.imageSmoothingQuality = 'high';
+  to.drawImage(copy, 0, 0, canvas.width, canvas.height);
+  copy.width = copy.height = 1;
+  for (const t of entry.textures) t.needsUpdate = true;
+  return true;
+}
+
+/**
+ * Start-up: upload the canvas textures of everything visible in the built scene now, while the GPU process is idle,
+ * instead of during shader compilation. A canvas copy waits for the GPU process; behind the bulk geometry upload and
+ * the pipeline compiles it waited 2.2 s in all (one 512 × 512 canvas 0.64 s). Same textures, same contents, same
+ * frame; the shader compilation then finds them uploaded. Call after `releaseUploadedCanvases` (the Light world halves
+ * large canvases before their first upload) and before the static geometry upload. Live canvases are left to their
+ * first use. Returns the number of textures uploaded.
+ */
+export function uploadVisibleCanvasTextures(renderer, scene) {
+  const textures = renderer._textures;
+  if (typeof textures?.has !== 'function' || typeof HTMLCanvasElement === 'undefined') return 0;
+  const found = new Set(), seenNodes = new Set();
+  const visitTexture = t => {
+    if (t?.isTexture && t.image instanceof HTMLCanvasElement && t.image.width * t.image.height > 1
+      && t.userData?.sfLiveCanvas !== true && !t.isRenderTargetTexture && !t.isVideoTexture) found.add(t);
+  };
+  const visitNode = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 48 || seenNodes.has(node)) return;
+    seenNodes.add(node);
+    if (node.isTexture) { visitTexture(node); return; }
+    if (node.isNode !== true && !Array.isArray(node)) return;
+    for (const key of Object.keys(node)) if (key !== 'parent') visitNode(node[key], depth + 1);
+  };
+  scene.traverseVisible(object => {
+    for (const material of Array.isArray(object.material) ? object.material : object.material ? [object.material] : []) {
+      for (const key of Object.keys(material)) {
+        const v = material[key];
+        if (v?.isTexture) visitTexture(v); else if (v?.isNode) visitNode(v, 0);
+      }
+    }
+  });
+  seenNodes.clear();
+  let n = 0;
+  for (const t of found) {
+    const data = textures.has(t) ? textures.get(t) : null;
+    if (t.version === 0 || (data?.initialized === true && data.version === t.version)) continue;
+    renderer.initTexture(t); n++;
+  }
+  return n;
+}
+
+export function releaseUploadedCanvases(renderer, scene, { search = globalThis.location?.search || '', light = false } = {}) {
+  const stats = { canvases: 0, bytes: 0, halved: 0 };
+  const textures = renderer._textures;
+  if (new URLSearchParams(search).get('geocopies') === 'keep' || typeof textures?.has !== 'function'
+    || typeof HTMLCanvasElement === 'undefined') return stats;
+  const byCanvas = new Map(), seenNodes = new Set();
+  const visitTexture = t => {
+    const image = t?.image;
+    if (!t?.isTexture || !(image instanceof HTMLCanvasElement) || image.width * image.height <= 1) return;
+    let entry = byCanvas.get(image);
+    if (!entry) byCanvas.set(image, entry = { textures: new Set(), live: false });
+    entry.textures.add(t);
+    if (t.userData?.sfLiveCanvas === true || t.isVideoTexture || t.isRenderTargetTexture) entry.live = true;
+  };
+  const visitNode = (node, depth) => { // TSL graphs: texture(...) nodes keep their texture in .value
+    if (!node || typeof node !== 'object' || depth > 48 || seenNodes.has(node)) return;
+    seenNodes.add(node);
+    if (node.isTexture) { visitTexture(node); return; }
+    if (node.isNode !== true && !Array.isArray(node)) return;
+    for (const key of Object.keys(node)) if (key !== 'parent') visitNode(node[key], depth + 1);
+  };
+  scene.traverse(object => {
+    for (const material of Array.isArray(object.material) ? object.material : object.material ? [object.material] : []) {
+      for (const key of Object.keys(material)) {
+        const v = material[key];
+        if (v?.isTexture) visitTexture(v); else if (v?.isNode) visitNode(v, 0);
+      }
+    }
+  });
+  // The onUpdate wrappers below share this scope: never let them keep the walk's visited set alive.
+  seenNodes.clear();
+  const uploaded = t => {
+    if (!textures.has(t)) return false;
+    const data = textures.get(t);
+    return data.initialized === true && data.isDefaultTexture === false && data.version === t.version;
+  };
+  for (const [canvas, entry] of byCanvas) {
+    if (entry.live) continue;
+    if (light && ![...entry.textures].some(uploaded) && halveBeforeUpload(canvas, entry)) stats.halved++;
+    const pending = new Set([...entry.textures].filter(t => !uploaded(t)));
+    const bytes = canvas.width * canvas.height * 4;
+    const shrink = () => queueMicrotask(() => {
+      // Only if no known texture asked for a new upload meanwhile.
+      if ([...entry.textures].every(uploaded)) { canvas.width = canvas.height = 1; stats.canvases++; stats.bytes += bytes; }
+    });
+    if (!pending.size) { shrink(); continue; }
+    for (const t of pending) {
+      const previous = t.onUpdate;
+      t.onUpdate = function (texture) {
+        if (t.onUpdate === wrapper) t.onUpdate = previous ?? null;
+        previous?.call(this, texture);
+        pending.delete(t);
+        if (!pending.size) shrink();
+      };
+      const wrapper = t.onUpdate;
+    }
+  }
+  byCanvas.clear();
+  return stats;
+}
+
 /** Extra construction-static ordinary meshes. Core terrain tiles and all instance/storage data stay CPU-owned. */
 function additionalSfMeshes(scene) {
   const out = [];
@@ -96,6 +249,101 @@ function additionalSfMeshes(scene) {
 }
 
 /**
+ * The compact form of one Float32 `normal` (×3, values within ±1) or `color` (×3/×4, values within 0..1) attribute:
+ * a new normalized Int16 ×4 / Uint16 ×4 attribute (packLightVertexFormats below; the caller checks the ranges).
+ * Always four components (8-byte stride): Metal (iOS WebGL2 through ANGLE, and WebGPU) requires vertex strides that
+ * are multiples of 4 bytes, so a 6-byte Int16x3 would be converted into a padded copy kept beside the original (more
+ * memory than Float32). WebGPU in three pads to 4 anyway. Normal w = 0 (unused, read as .xyz); a 3-component colour
+ * gets alpha 65535 = exactly 1.0, the implicit alpha of a 3-component colour.
+ */
+export function compactVertexAttribute(name, a, BufferAttribute) {
+  const src = a.array, count = a.count, from = a.itemSize;
+  let out;
+  if (name === 'normal') {
+    out = new Int16Array(count * 4);
+    for (let v = 0; v < count; v++) for (let k = 0; k < 3; k++) {
+      const q = Math.round(src[v * 3 + k] * 32767); out[v * 4 + k] = q > 32767 ? 32767 : q < -32767 ? -32767 : q;
+    }
+  } else {
+    out = new Uint16Array(count * 4);
+    for (let v = 0; v < count; v++) {
+      for (let k = 0; k < from; k++) out[v * 4 + k] = Math.round(src[v * from + k] * 65535);
+      if (from === 3) out[v * 4 + 3] = 65535;
+    }
+  }
+  // The base class: a Float32BufferAttribute's constructor would turn the array back into Float32.
+  const fresh = new BufferAttribute(out, 4, true);
+  fresh.name = a.name; fresh.usage = a.usage;
+  return fresh;
+}
+
+/**
+ * Light (phone) world only: compact vertex formats for construction-static geometry, before anything is uploaded.
+ * `normal` (Float32 ×3, every value within ±1) becomes normalized Int16 ×4 (snorm16x4, w = 0), `color` (Float32 ×3/×4,
+ * every value within 0..1) normalized Uint16 ×4 (unorm16x4, alpha 1.0 when it had none): 12 -> 8 bytes a vertex on
+ * both backends (16 -> 8 for an RGBA colour). Shaders see the same float vectors (three declares normalized
+ * attributes as floats and reads .xyz / .rgb); the stored value moves by at most 1/65534 (normals) or 1/131070
+ * (colours), far below lighting precision. 8-bit colours were not used: banding in dark linear colours at night.
+ *
+ * Candidates are exactly the geometries the residency owner later releases (static roots, flagged sfStaticGeometry,
+ * ground chunks, shadow proxies), never a regional geometry with a rebuild recipe (its restore must reproduce the
+ * same array type), never an attribute also used by a mesh outside that set (instanced sources, terrain tiles,
+ * actors) or already uploaded. Attributes are REPLACED on the geometries that use them (one new attribute per old one,
+ * so sharing among candidates is kept), never mutated in place: an off-scene template that shares an attribute keeps
+ * its Float32 copy, so geometry built from it later keeps the format its pipelines were compiled for.
+ * Run once, after caster banks/pages/kit pages are built and before releaseStaticGeometryCopies (the pre-compile upload
+ * boundary): every converted format is compiled in the warm-up, nothing after the title. Full never calls it.
+ * Returns per-attribute-name counts and Float32 bytes replaced.
+ */
+export function packLightVertexFormats(renderer, scene, BufferAttribute, { normals = true, colors = true } = {}) {
+  const stats = { normal: { attributes: 0, bytes: 0, saved: 0 }, color: { attributes: 0, bytes: 0, saved: 0 }, skipped: 0 };
+  const backend = renderer?.backend;
+  const candidates = new Set();
+  for (const { mesh } of [...staticSfMeshes(scene), ...additionalSfMeshes(scene)]) {
+    if (ordinary(mesh) && typeof mesh.geometry.userData?.[REGION_REBUILD] !== 'function') candidates.add(mesh.geometry);
+  }
+  const users = new Map(); // attribute -> Set of geometries in the scene that use it
+  scene.traverse(object => {
+    const g = object.geometry;
+    if (!g?.isBufferGeometry) return;
+    for (const a of Object.values(g.attributes || {})) { let s = users.get(a); if (!s) users.set(a, s = new Set()); s.add(g); }
+  });
+  const target = { normal: normals, color: colors };
+  const done = new Map(); // old attribute -> new attribute (or null when refused)
+  const convert = (name, a) => {
+    if (done.has(a)) return done.get(a);
+    let fresh = null;
+    const ok = a?.isBufferAttribute === true && !a.isInterleavedBufferAttribute && !a.isInstancedBufferAttribute
+      && !a.isStorageBufferAttribute && a.usage === STATIC_DRAW && a.array instanceof Float32Array && a.array.length > 0
+      && a.normalized !== true && a.updateRanges.length === 0 && !(backend?.has?.(a))
+      && (name === 'normal' ? a.itemSize === 3 : a.itemSize === 3 || a.itemSize === 4)
+      && [...users.get(a)].every(g => candidates.has(g));
+    if (ok) {
+      const src = a.array, n = src.length;
+      let inRange = true;
+      if (name === 'normal') { for (let i = 0; i < n; i++) { const v = src[i]; if (!(v >= -1.0001 && v <= 1.0001)) { inRange = false; break; } } }
+      else { for (let i = 0; i < n; i++) { const v = src[i]; if (!(v >= 0 && v <= 1)) { inRange = false; break; } } }
+      if (inRange) {
+        fresh = compactVertexAttribute(name, a, BufferAttribute);
+        const s = stats[name]; s.attributes++; s.bytes += src.byteLength; s.saved += src.byteLength - fresh.array.byteLength;
+      }
+    }
+    if (!fresh) stats.skipped++;
+    done.set(a, fresh);
+    return fresh;
+  };
+  for (const g of candidates) for (const name of ['normal', 'color']) {
+    if (!target[name]) continue;
+    const a = g.attributes[name];
+    if (!a) continue;
+    const fresh = convert(name, a);
+    if (fresh) g.setAttribute(name, fresh);
+  }
+  done.clear(); users.clear();
+  return stats;
+}
+
+/**
  * Install after scene construction/culling (and the existing static bulk release, if used). No GPU work here;
  * already emptied attributes are ineligible. Additional/regional candidates wait for their native consumption.
  * Pinned e27dfa9: Geometries.updateForRender uploads attributes before layouts/bindings/draw; Attributes.update
@@ -103,7 +351,8 @@ function additionalSfMeshes(scene) {
  * after the outer geometry update returns. Array type/BYTES_PER_ELEMENT, attribute count and native buffer size stay
  * intact. Storage bindings read CPU byteLength, so storage/instance/interleaved attributes are never admitted.
  *
- * Discovery is construction-only. Later regional geometries self-identify at their first native submission.
+ * Discovery is construction-only. Later regional geometries (rebuild recipe) and later geometries flagged
+ * sfStaticGeometry self-identify at their first native submission.
  * Weak ownership only: no Set of historical geometries/arrays, per-frame scene walk, polling, or eager upload.
  * dispose() is TERMINAL, after render/compile readers drain; it restores only methods still owned by this instance.
  * Cached regional buffers can be regenerated after native deletion. Other immutable buffers reject unexpected
@@ -121,6 +370,7 @@ export function installSfGeometryResidency(renderer, scene, { search = globalThi
   const originalUpdateDescriptor = Object.getOwnPropertyDescriptor(owner, 'update');
   const originalGeometryDescriptor = Object.getOwnPropertyDescriptor(geometries, 'updateForRender');
   const allowed = new WeakMap(), registered = new WeakMap(), released = new WeakMap(), blocked = new WeakSet();
+  const settled = new WeakMap(); // render object -> { geometry, rebuilds } when all of that record's entries were done
   let stopped = false;
   const error = message => new Error(`SF immutable geometry CPU copy: ${message}; rebuild/reload required`);
   const nativeBuffer = a => {
@@ -129,7 +379,10 @@ export function installSfGeometryResidency(renderer, scene, { search = globalThi
     return backend.isWebGPUBackend ? data.buffer : data.bufferGPU;
   };
   const supported = (a, type) => releasable(a) && !a.isStorageInstancedBufferAttribute
-    && (type === INDEX ? a.array instanceof Uint16Array || a.array instanceof Uint32Array : a.array instanceof Float32Array);
+    && (type === INDEX ? a.array instanceof Uint16Array || a.array instanceof Uint32Array : a.array instanceof Float32Array
+      // Light's compact formats (packLightVertexFormats): normalized 16-bit vertex data, same release rules.
+      || a.normalized === true && (a.array instanceof Int16Array || a.array instanceof Uint16Array)
+      || typeof Float16Array !== 'undefined' && a.array instanceof Float16Array); // Light road-paint `side`
   // An ordinary proxy can share attributes with an excluded instanced source. Never release through that alias.
   scene.traverse(mesh => {
     if (!mesh.geometry || ordinary(mesh)) return;
@@ -206,17 +459,27 @@ export function installSfGeometryResidency(renderer, scene, { search = globalThi
     if (this !== geometries || stopped) return originalGeometryUpdate.apply(this, arguments);
     const mesh = renderObject.object, g = renderObject.geometry;
     let record = registered.get(g);
-    if (!record && mesh?.geometry === g && typeof g?.userData?.[REGION_REBUILD] === 'function') record = register(mesh);
+    // Late self-identification: regional variants with a rebuild recipe, and construction-static geometry flagged
+    // by its builder after this owner was installed (e.g. the Light terrain's re-centred chunks). A late flagged
+    // geometry must own fresh attributes: never one shared with an instanced/excluded source.
+    if (!record && mesh?.geometry === g && (typeof g?.userData?.[REGION_REBUILD] === 'function'
+      || g?.userData?.[STATIC_GEOMETRY] === true)) record = register(mesh);
     if (record && renderObject.material?.wireframe && record.entries.some(a => released.has(a)))
       throw error('wireframe requested after CPU release');
     const result = originalGeometryUpdate.apply(this, arguments);
-    if (record) {
+    // Settled (2026-12-01): once every entry of the record is released or blocked, later frames of the same render
+    // object with the same geometry have nothing to inspect or release (0.2 ms a frame of binding walks otherwise).
+    // A render object keeps its identity when its mesh swaps geometry (regional LOD strides): keyed by both. A restore
+    // re-arms it.
+    const done = settled.get(renderObject);
+    if (record && !(done && done.geometry === g && done.rebuilds === stats.rebuilds)) {
       // TSL can bind an otherwise ordinary attribute as storage without changing its class. Binding creation runs
       // AFTER geometry upload; its CPU byteLength must remain valid. Inspect this object's already-built bindings.
       for (const group of renderObject.getBindings?.() || []) for (const binding of group.bindings || []) {
         if (binding.isStorageBuffer && binding.attribute) blocked.add(binding.attribute);
       }
       release(record);
+      if (record.entries.every(a => released.has(a) || blocked.has(a))) settled.set(renderObject, { geometry: g, rebuilds: stats.rebuilds });
     }
     return result;
   }

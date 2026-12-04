@@ -1,0 +1,7 @@
+# Alamo Square and Dolores Park terrain fit
+
+DataSF park parcels 117 and 63 locate the lawns. The park boundary is inset from the live public street sections. Dolores Park's north and south halves leave the 19th Street footway in street ownership. The path stations, court and playground positions and furnishings are modelled, not surveyed. No mapped building ordinals are removed. The median takes only a four-metre strip between the two parallel Dolores Street carriageways, short of both junctions.
+
+`tools/fit-hills.py` uses the committed 8 m city elevations in `data/light-terrain.bin` and the decoded, edge-blended 4 m `data/region/streets-alamo.bin` survey for the Full Alamo slope. See the existing [terrain data sources](data-sources.md). It needs NumPy, SciPy and Shapely for an offline rebuild; these are not browser dependencies. Run `python tools/fit-hills.py` from an environment containing them. Inputs for the paths, level shelves and parcel edges are in `js/sf-hills-plan.js`.
+
+The patch is SFB1: four counted lists of `(int16 x, int16 z, float32 absolute elevation)`, little endian. The lists cover Light Alamo, north Dolores, south Dolores, and Full Alamo in that order. The browser alters just those existing vertices before construction; colour and support use the same facets. Nothing is fetched from a geographic service. The optimisation bounds the gradient of the *result* on each triangle rather than imposing an absolute height change limit: a footpath can be feathered into a steep hill without a cliff at its edge.

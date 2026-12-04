@@ -53,6 +53,23 @@ for (const kind of ['webgl2', 'webgpu']) {
     installed.dispose(); f.stop(); assert.equal(f.buffers.size,0);
   });
 
+  test(`${kind}: a settled render object still releases a geometry its mesh swaps in later (LOD strides)`, () => {
+    // 2026-12-01: render objects whose entries are all released skip later inspection; the mesh keeps its render
+    // object when its geometry is replaced, so the skip is keyed by the geometry too.
+    const f = uploadFixture(kind), scene = new THREE.Scene(), a = mesh();
+    scene.add(a); const installed = installSfGeometryResidency(f.renderer, scene);
+    // One render object across frames, as the renderer keeps it (the fixture's submit() makes a fresh one each call)
+    const ro = f.object(a), frame = () => { f.renderer.info.render.calls++; f.renderer._geometries.updateForRender(ro); };
+    frame(); frame(); frame();
+    assert.ok(attributes(a.geometry).every(attr => attr.array.length === 0));
+    const next = new THREE.BoxGeometry(5, 6, 7); next.userData.sfStaticGeometry = true;
+    a.geometry = next; ro.geometry = next; ro.getAttributes = () => Object.values(next.attributes);
+    frame(); frame();
+    for (const name of ['position', 'normal']) assert.equal(next.attributes[name].array.length, 0, name);
+    assert.equal(next.index.array.length, 0, 'index');
+    installed.dispose(); f.stop();
+  });
+
   test(`${kind}: core chunks, dynamic/instance/storage/interleaved data and shared unsafe aliases are excluded`, () => {
     const f = uploadFixture(kind), scene = new THREE.Scene(), core = mesh('TerrainTile'), dynamic = mesh(), alias = mesh(), shared = mesh();
     dynamic.geometry.attributes.position.setUsage(THREE.DynamicDrawUsage);

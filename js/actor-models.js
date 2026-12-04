@@ -831,12 +831,19 @@ function buildCarGeometry(spec, includeWheels = true) {
 // A ~250-triangle stand-in for distant cars (a few pixels tall): the same body & glasshouse lofted from a handful of
 // coarse sections, dark wheel blocks and the taxi's roof sign. Same attributes (partId, uv, normal) as the full
 // model, so it renders with the same material and per-instance paint.
-function buildCarProxyGeometry(spec) {
+function buildCarProxyGeometry(spec, parkedWheels = false) {
   const parts = [buildCarBody(spec, 0), buildCarCabin(spec, 0)];
   const r = spec.wheelRadius;
   for (const side of [-1, 1]) {
     for (const z of [-spec.wheelZ, spec.wheelZ]) {
-      parts.push(part(new THREE.BoxGeometry(r * 0.6, r * 1.7, r * 1.7).translate(side * spec.wheelX, r * 0.88, z), CAR_PARTS.TYRE));
+      if (parkedWheels) {
+        const tyre = new THREE.CylinderGeometry(r, r, 0.21, 14).rotateZ(Math.PI / 2);
+        parts.push(part(tyre.translate(side * spec.wheelX, r, z), CAR_PARTS.TYRE));
+        const rim = new THREE.CylinderGeometry(r * 0.66, r * 0.66, 0.02, 12).rotateZ(Math.PI / 2);
+        parts.push(part(rim.translate(side * (spec.wheelX + 0.108), r, z), CAR_PARTS.ALLOY));
+      } else {
+        parts.push(part(new THREE.BoxGeometry(r * 0.6, r * 1.7, r * 1.7).translate(side * spec.wheelX, r * 0.88, z), CAR_PARTS.TYRE));
+      }
     }
   }
   if (spec.sign) {

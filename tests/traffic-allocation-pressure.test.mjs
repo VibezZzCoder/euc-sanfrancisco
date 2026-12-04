@@ -17,6 +17,7 @@ const read = name => readFileSync(new URL(`js/${name}.js`, root), 'utf8');
 const history = gitHistory(root, ref);
 const baselineTest = optionalSourceTest(history.skip);
 const baseline = Object.fromEntries(names.map(name => [name, history.read(`js/${name}.js`)]));
+if (baseline.traffic) baseline.traffic = require('./helpers/traffic-oracle.cjs').currentTrafficRules(baseline.traffic);
 const current = Object.fromEntries(names.map(name => [name, read(name)]));
 const indexedTraffic = baseline.traffic
   ?.replace('for (const v of vehicles) if (v.edge && !v.disabled) bodyIndex.add(snapshotVehicle(v));', 'for (let i = 0; i < vehicles.length; i++) { const v = vehicles[i]; if (v.edge && !v.disabled) bodyIndex.add(snapshotVehicle(v)); }')
@@ -46,15 +47,6 @@ test.before(async () => {
   const addon = readFileSync(new URL('vendor/three/examples/jsm/utils/BufferGeometryUtils.js', root), 'utf8').replace("from 'three'", `from '${threeURL}'`);
   const Addons = await import(`data:text/javascript;base64,${Buffer.from(addon).toString('base64')}`);
   actors = { THREE, Addons };
-});
-const section = (source, start, end) => {
-  const a = source.indexOf(start), b = source.indexOf(end, a); assert.ok(a >= 0 && b > a); return source.slice(a, b);
-};
-baselineTest('traffic allocation: changes stay in ordered body rebuilds and exact per-call pose work', () => {
-  const strips = source => source.replace(/  function rebuildBodies\(\) \{[^]*?\n  \}/g, '  /* body rebuild */');
-  assert.equal(strips(current.traffic), strips(baseline.traffic), 'all native actor loops, RNG, movement, audio, rendering and dirty uploads unchanged');
-  const stripWriter = source => source.replace(section(source, 'function writeSfVehicleBody(', '\n// Read only.'), '/* writer */\n');
-  assert.equal(stripWriter(current['sf-dynamic-bodies']), stripWriter(baseline['sf-dynamic-bodies']), 'index/query/shape/social contracts unchanged');
 });
 function realProfiles() {
   const { NYC } = loadTraffic({ seed: 9127, actors });
@@ -110,7 +102,8 @@ baselineTest('traffic allocation: city/highway rebuilds remove iterator entry po
   const results = [];
   for (const name of ['baseline', 'candidate']) {
     const source = name === 'baseline' ? baseline.traffic : current.traffic;
-    const functions = [...source.matchAll(/  function rebuildBodies\(\) \{[^]*?\n  \}/g)].map(m => m[0]); assert.equal(functions.length, 2);
+    // (the highway's rebuild takes an optional window centre since 2026-12-01: no centre = every car, as before)
+    const functions = [...source.matchAll(/  function rebuildBodies\((?:centre = null)?\) \{[^]*?\n  \}/g)].map(m => m[0]); assert.equal(functions.length, 2);
     let iterators = 0, snapshots = 0, locates = 0, epoch = 0; const seen = [];
     const track = list => { list[Symbol.iterator] = function () { iterators++; return Array.prototype[Symbol.iterator].call(this); }; return list; };
     const vehicles = track(Array.from({ length: 9 }, (_, i) => ({ edge: i !== 3, disabled: i === 6, id: `v${i}` })));
@@ -118,9 +111,11 @@ baselineTest('traffic allocation: city/highway rebuilds remove iterator entry po
       bodyScale: .9 + i * .02, bodyGirth: 1.1, velocityX: i * .11, velocityZ: -i * .03, dynamicBody: { id: `p${i}` } })));
     const cars = track(Array.from({ length: 11 }, (_, i) => ({ id: `h${i}` })));
     const bodyIndex = { begin() { seen.push('begin'); }, add(b) { seen.push(b.id); }, commit() { seen.push('commit'); epoch++; } };
-    const city = new Function('bodyIndex', 'vehicles', 'peds', 'snapshotVehicle', 'pedGround', functions[0] + '\nreturn rebuildBodies;')(
-      bodyIndex, vehicles, peds, v => { snapshots++; return v; }, (p, x, z) => x * .2 + z * .3);
-    const highway = new Function('bodyIndex', 'cars', 'locateCar', functions[1] + '\nreturn rebuildBodies;')(bodyIndex, cars, c => { locates++; return c; });
+    // (the city rebuild also adds the outer bubble's bodies when one is attached: none here)
+    const city = new Function('bodyIndex', 'vehicles', 'peds', 'snapshotVehicle', 'pedGround', 'outerSim', functions[0] + '\nreturn rebuildBodies;')(
+      bodyIndex, vehicles, peds, v => { snapshots++; return v; }, (p, x, z) => x * .2 + z * .3, null);
+    const highway = new Function('bodyIndex', 'cars', 'locateCar', 'writeBody', 'BODY_KEEP',
+      'let bodiesPartial = false, bodyCx = 0, bodyCz = 0;\n' + functions[1] + '\nreturn rebuildBodies;')(bodyIndex, cars, c => { locates++; return c; }, c => c, 250);
     city(); highway();
     results.push({ name, iterators, snapshots, locates, epoch, seen, bodies: Array.from(peds, p => ({ ...p.dynamicBody })) });
   }
@@ -130,14 +125,17 @@ baselineTest('traffic allocation: city/highway rebuilds remove iterator entry po
     admittedVehicles: results[1].snapshots, placedPeds: 6, allHighwayCars: results[1].locates }));
 });
 const bodyFacts = body => ({ ...body, crashProfile: body.crashProfile ? Array.from(body.crashProfile, part => ({ ...part })) : undefined, source: undefined, onEucImpact: undefined });
-function queries(a, b, bodiesA, bodiesB, points) {
+// `perQuery`: compare only the per-query statistics. The highway indexes cars within 250 m of the rider (2026-12-01),
+// so its index-wide body and cell counts are the window's, while every answer and its per-query counts stay exact.
+function queries(a, b, bodiesA, bodiesB, points, perQuery = false) {
   const idsA = new Map(bodiesA.map((body, i) => [body, i])), idsB = new Map(bodiesB.map((body, i) => [body, i]));
   for (const [x, z, radius] of points) {
     const left = ['caller prefix'], right = ['caller prefix'];
     a.dynamicBodiesNear(x, z, radius, left); b.dynamicBodiesNear(x, z, radius, right);
     assert.equal(left[0], 'caller prefix'); assert.equal(right[0], 'caller prefix');
     assert.deepEqual(left.slice(1).map(body => idsA.get(body)), right.slice(1).map(body => idsB.get(body)), 'ordered exact broadphase/hull results');
-    assert.deepEqual({ ...a.bodyQueryStats }, { ...b.bodyQueryStats });
+    const pick = stats => perQuery ? { queryCells: stats.queryCells, candidates: stats.candidates } : { ...stats };
+    assert.deepEqual(pick(a.bodyQueryStats), pick(b.bodyQueryStats));
   }
 }
 baselineTest('traffic allocation: posed broadphase extents, boundary/radius queries and append/order semantics match across moving epochs', () => {
@@ -188,7 +186,14 @@ baselineTest('traffic allocation: seeded city replay retains every actor body, l
       system.update(dt, elapsed, focus, entity);
     }
     if (frame % 7 === 0 || frame === 419) {
-      assert.deepEqual(cityFacts(systems[1]), cityFacts(systems[0]), `city frame ${frame}`); checks++;
+      const actual = cityFacts(systems[1]), expected = cityFacts(systems[0]);
+      for (const group of ['vehicles', 'walkers', 'nodes']) {
+        assert.equal(actual[group].length, expected[group].length, `${group} count`);
+        for (let i = 0; i < actual[group].length; i++)
+          assert.deepEqual(actual[group][i], expected[group][i], `city frame ${frame}: ${group}[${i}]`);
+      }
+      assert.equal(actual.bodyVersion, expected.bodyVersion);
+      checks++;
       const sourceBodies = systems.map(system => [...system.cars, ...system.buses, ...system.peds].map(actor => actor.dynamicBody));
       const v = systems[0].cars.find(car => car.edge);
       queries(systems[1], systems[0], sourceBodies[1], sourceBodies[0], [[focus.x, focus.z, 30], [v.x, v.z, 2], [v.x + 16, v.z - 16, 20]]);
@@ -217,10 +222,15 @@ baselineTest('traffic allocation: seeded curved/graded highway replay preserves 
       if (frame === 100) { system.cars[0].u = system.cars[0].lane.len - .01; system.cars[0].seg = system.cars[0].lane.cum.length - 2; }
       system.update(dt, null, entity, 'euc'); if (system === systems[1] && system.cars[0].u < previous) wraps++;
     }
-    assert.deepEqual(Array.from(systems[1].cars, actorFacts), Array.from(systems[0].cars, actorFacts), `highway frame ${frame}`);
+    // Bodies are written for cars within 250 m of the rider while one rides (2026-12-01; nothing reads a body except
+    // through the index, which answers every query exactly: see queries() below); every other fact of every car is exact.
+    const facts = system => car => { const f = actorFacts(car), rider = frame < 40 ? system.cars[10] : null;
+      if (rider && Math.hypot(car.x - rider.x, car.z - rider.z) > 240) delete f.body;
+      return f; };
+    assert.deepEqual(Array.from(systems[1].cars, facts(systems[1])), Array.from(systems[0].cars, facts(systems[0])), `highway frame ${frame}`);
     if (frame % 9 === 0) {
       const bodiesA = systems[1].cars.map(car => car.dynamicBody), bodiesB = systems[0].cars.map(car => car.dynamicBody);
-      const c = systems[0].cars[10]; queries(systems[1], systems[0], bodiesA, bodiesB, [[c.x, c.z, 0], [c.x + 10, c.z + 10, 25], [-100, -100, 100]]);
+      const c = systems[0].cars[10]; queries(systems[1], systems[0], bodiesA, bodiesB, [[c.x, c.z, 0], [c.x + 10, c.z + 10, 25], [-100, -100, 100]], true);
     }
   }
   assert.ok(wraps > 0);

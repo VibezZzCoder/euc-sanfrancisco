@@ -43,3 +43,6 @@ short8 m vertical transition curves over the unmodified terrain. Approach trestl
 cable terminal shoes, lower-tower X bracing and pylon height adaptation are original estimates guided by the supplied
 structural diagram, seismic-retrofit illustration and bridge photograph. Those reference images are not shipped assets.
 Suspender feet connect to the visible deck-edge girder; approach foundations use footprint-wide terrain sampling.
+# Visitor-site interpretation
+
+Photo 013 in the local San Francisco reference collection gives the Vista Point view toward the span. It does not show the statue. The bridge-facing bronze figure follows the requested Lone Sailor silhouette: raised pea-coat collar, pocketed hands, flat cap, sea bag and a compass rose in the paving. The placement, proportions, arm angles and compass points are estimates. Photo 018 informs the toll-canopy lane indicators; the illuminated arrows are generic, not a reproduction of a current operating configuration. Lamp locations, booth speeds and service frequency are gameplay estimates.

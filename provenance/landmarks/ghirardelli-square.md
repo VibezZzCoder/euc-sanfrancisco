@@ -17,5 +17,5 @@
 - https://sartle.com/place/ghirardelli-square (opened)
 
 ## Model (P5)
-The GHIRARDELLI sign, 46 x 5.8 m (Color Kinetics, Funcheap), facing north on the highest generated roof of the square. The square's buildings stay the generated DataSF ones. **Estimate:** which roof carries it.
+The GHIRARDELLI sign, 46 x 5.8 m (Color Kinetics, Funcheap), facing the waterfront, is supported along the roof of the northern brick block (DataSF core building 5966). The brick volumes use their traced outlines and measured median roof heights. The clock, cupola, bay pattern and the choice of the sign-bearing roof are estimates.
 > Retained upstream model/source notes; see [provenance scope](INDEX.md).

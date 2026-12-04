@@ -285,7 +285,8 @@ function signal(ctx, walk) {
   }, 0.45);
 }
 
-export function createEventResources(ctx, resources) {
+// Every buffer is made through `buffer(key, make)` (see createSynthResources in js/audio-synthesis.js).
+export function createEventResources(ctx, resources, buffer = (key, make) => make()) {
   const speakers = [
     { pitch: 99, formants: 0.88, breath: 0.06 }, { pitch: 119, formants: 0.94, breath: 0.10 },
     { pitch: 143, formants: 1.00, breath: 0.08 }, { pitch: 166, formants: 1.04, breath: 0.12 },
@@ -293,17 +294,18 @@ export function createEventResources(ctx, resources) {
   ];
   return {
     ...resources,
-    footsteps: Array.from({ length: 8 }, (_, i) => footstep(ctx, i + 1)),
-    syllables: speakers.map((speaker, voice) => Array.from({ length: 4 }, (_, i) => speechFragment(ctx, speaker, i + voice * 4 + 20))),
-    horns: [0.22, 0.37, 0.55].map((duration, i) => horn(ctx, duration, 17 + i)),
+    footsteps: Array.from({ length: 8 }, (_, i) => buffer(`footstep.${i}`, () => footstep(ctx, i + 1))),
+    syllables: speakers.map((speaker, voice) => Array.from({ length: 4 },
+      (_, i) => buffer(`syllable.${voice}.${i}`, () => speechFragment(ctx, speaker, i + voice * 4 + 20)))),
+    horns: [0.22, 0.37, 0.55].map((duration, i) => buffer(`horn.${i}`, () => horn(ctx, duration, 17 + i))),
     crashes: {
-      body: Array.from({ length: 3 }, (_, i) => crashBody(ctx, i + 301)),
-      metal: Array.from({ length: 3 }, (_, i) => crashMetal(ctx, i + 401)),
-      debris: Array.from({ length: 3 }, (_, i) => crashDebris(ctx, i + 501))
+      body: Array.from({ length: 3 }, (_, i) => buffer(`crash.body.${i}`, () => crashBody(ctx, i + 301))),
+      metal: Array.from({ length: 3 }, (_, i) => buffer(`crash.metal.${i}`, () => crashMetal(ctx, i + 401))),
+      debris: Array.from({ length: 3 }, (_, i) => buffer(`crash.debris.${i}`, () => crashDebris(ctx, i + 501)))
     },
-    gusts: gustBuffer(ctx),
-    signalTick: signal(ctx, false),
-    signalWalk: signal(ctx, true)
+    gusts: buffer('gusts', () => gustBuffer(ctx)),
+    signalTick: buffer('signal.tick', () => signal(ctx, false)),
+    signalWalk: buffer('signal.walk', () => signal(ctx, true))
   };
 }
 

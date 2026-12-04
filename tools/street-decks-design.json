@@ -1,0 +1,642 @@
+[
+ {
+  "id": "20th-street-oc",
+  "name": "20th Street overcrossing",
+  "cnn": 1030000,
+  "at": [
+   896,
+   3157
+  ],
+  "profile": [
+   [
+    26,
+    "ground"
+   ],
+   [
+    40,
+    "ground"
+   ],
+   [
+    229,
+    33.4
+   ],
+   [
+    266,
+    33.8
+   ],
+   [
+    283,
+    "ground"
+   ],
+   [
+    294,
+    "ground"
+   ]
+  ],
+  "section": {
+   "curb": [
+    4.25,
+    4.25
+   ],
+   "walk": [
+    1.8,
+    0.6
+   ]
+  },
+  "bents": [
+   62,
+   104,
+   130,
+   156,
+   188,
+   210,
+   245.5
+  ],
+  "depth": 1.25,
+  "evidence": "Caltrans 34-0098 20th Street OC: 240.8 m, 11.5 m, 10 spans, 5.05 m over I-280, walks 0.6/1.8 m",
+  "estimated": "crest height, bent stations, walk side",
+  "single": true
+ },
+ {
+  "id": "18th-street-oc",
+  "name": "18th Street overcrossing",
+  "cnn": 852001,
+  "at": [
+   819,
+   2876
+  ],
+  "profile": [
+   [
+    34,
+    "ground"
+   ],
+   [
+    44,
+    "ground"
+   ],
+   [
+    146,
+    24.2
+   ],
+   [
+    162,
+    26.3
+   ],
+   [
+    200,
+    26.4
+   ],
+   [
+    212,
+    "ground"
+   ],
+   [
+    222,
+    "ground"
+   ]
+  ],
+  "section": {
+   "curb": [
+    7.9,
+    7.9
+   ],
+   "walk": [
+    3.0,
+    0.4
+   ]
+  },
+  "depth": 1.25,
+  "evidence": "Caltrans 34-0099 18th Street OC: 166.4 m, 19.4 m, 9 spans, 4.64 m, walk 3.0 m; no-node crossing with Indiana St",
+  "estimated": "crest height, bents, walk side",
+  "clearBuildings": [
+   [
+    148344,
+    "stands under the deck edge with 0.3 m to the soffit"
+   ]
+  ]
+ },
+ {
+  "id": "22nd-street-dogpatch",
+  "name": "22nd Street over the Caltrain cut",
+  "cnn": 1163000,
+  "at": [
+   848,
+   3444
+  ],
+  "p0": 0,
+  "p1": 55,
+  "spanMax": 60,
+  "evidence": "DEM cut 5.9 m; Commons '22nd Street Overhead structure identification', '22nd Street station from 22nd Street'",
+  "estimated": "profile, structure"
+ },
+ {
+  "id": "23rd-street-dogpatch",
+  "name": "23rd Street over the Caltrain cut",
+  "cnn": 1238000,
+  "at": [
+   855,
+   3729
+  ],
+  "p0": 5,
+  "p1": 80,
+  "spanMax": 60,
+  "evidence": "no-node crossings; DEM cut 6.2 m; the I-280 ramp above also sags (elevated)",
+  "estimated": "structure from 22nd Street's; no photo"
+ },
+ {
+  "id": "23rd-street-oc",
+  "name": "23rd Street overcrossing (US-101)",
+  "cnn": 1248000,
+  "at": [
+   -79,
+   3800
+  ],
+  "p0": 5,
+  "p1": 78,
+  "section": {
+   "curb": [
+    6.2,
+    6.2
+   ],
+   "walk": [
+    1.5,
+    1.5
+   ]
+  },
+  "spanMax": 45,
+  "evidence": "Caltrans 34-0035 23rd Street OC: 39 m, 16 m, 1 span, 4.57 m, walks 1.5/1.5 m"
+ },
+ {
+  "id": "silver-avenue-oc",
+  "name": "Silver Avenue overcrossing",
+  "cnn": 11925000,
+  "at": [
+   -270,
+   6219
+  ],
+  "p0": 0,
+  "p1": 97,
+  "section": {
+   "curb": [
+    8.5,
+    8.5
+   ],
+   "walk": [
+    1.8,
+    1.8
+   ]
+  },
+  "spanMax": 30,
+  "evidence": "Caltrans 34-0032 Silver Avenue OC: 48.2 m, 21.2 m, 2 spans, 4.62 m, walks 1.8/1.8 m"
+ },
+ {
+  "id": "bayshore-oc",
+  "name": "Bayshore Boulevard overcrossing",
+  "cnn": 2820000,
+  "at": [
+   316,
+   8073
+  ],
+  "p0": 175,
+  "p1": 325,
+  "evidence": "Caltrans 34-0103 Bayshore Blvd OC: 148.7 m, 15.8 m, 4 spans, 4.57 m; DataSF records 2820000 and 2796000 are its two carriageways (one deck)",
+  "pair": {
+   "cnn": 2796000,
+   "at": [
+    301,
+    8082
+   ]
+  },
+  "crest": [
+   [
+    188,
+    48.0
+   ],
+   [
+    300,
+    47.6
+   ]
+  ],
+  "estimated": "deck level from the street's own approach heights (48.0 m at the north end, 47.4 m at the south)"
+ },
+ {
+  "id": "mission-street-oc",
+  "name": "Mission Street overcrossing",
+  "cnn": 9150000,
+  "at": [
+   -2295,
+   6303
+  ],
+  "p0": 206,
+  "p1": 404,
+  "section": {
+   "curb": [
+    8.8,
+    8.8
+   ],
+   "walk": [
+    3.4,
+    3.4
+   ]
+  },
+  "evidence": "Caltrans 34-0012 Mission Street OC: 71.6 m, 25 m, 2 spans, 4.7 m, walks 3.4/3.4 m; no-node crossings with Alemany Blvd (continuous)",
+  "estimated": "the part over Alemany (city structure, not in the state log)",
+  "clearBuildings": [
+   [
+    27993,
+    "its box already overlaps the baked Mission St carriageway near the south end; the deck runs into it"
+   ]
+  ]
+ },
+ {
+  "id": "justin-drive-oc",
+  "name": "Justin Drive overcrossing (DataSF: Congdon Street)",
+  "cnn": 4327000,
+  "at": [
+   -2120,
+   6345
+  ],
+  "p0": 0,
+  "p1": 68,
+  "evidence": "Caltrans 34-0075 Justin Drive OC: 55.8 m, 2 spans, 4.85 m; its postmile matches this record's crossing",
+  "armZone": [
+   24,
+   30
+  ]
+ },
+ {
+  "id": "alemany-oc-west",
+  "name": "Alemany Boulevard overcrossing (I-280, St Mary's)",
+  "cnn": 2157204,
+  "at": [
+   -2030,
+   6354
+  ],
+  "p0": 90,
+  "p1": 205,
+  "evidence": "Caltrans 34-0074 Alemany Blvd OC: 83.2 m, 2 spans, 4.87 m",
+  "disabled": "switched off (round 2): the other Alemany carriageway runs into the deck near its west abutment; needs the street re-bake to separate them"
+ },
+ {
+  "id": "alemany-oc-east",
+  "name": "Alemany Boulevard overcrossing (I-280 near US-101)",
+  "cnn": 2157101,
+  "at": [
+   -1090,
+   6260
+  ],
+  "p0": 355,
+  "p1": 495,
+  "evidence": "Caltrans 34-0073 Alemany Blvd OC: 114.3 m, 4 spans, 4.9 m"
+ },
+ {
+  "id": "baden-street-oc",
+  "name": "Baden Street overcrossing",
+  "cnn": 2594000,
+  "at": [
+   -3290,
+   6515
+  ],
+  "p0": 25,
+  "p1": 100,
+  "evidence": "Caltrans 34-0083 Baden Street OC: 57.6 m, 17.6 m, 2 spans, 4.29 m, walks 2.4/2.4 m"
+ },
+ {
+  "id": "paulding-street-oc",
+  "name": "Paulding Street overcrossing",
+  "cnn": 10315000,
+  "at": [
+   -3640,
+   6707
+  ],
+  "p0": 5,
+  "p1": 124,
+  "evidence": "Caltrans 34-0082 Paulding Street OC: 96.3 m, 16.6 m, 3 spans, 4.74 m",
+  "crest": [
+   [
+    101.5,
+    69.2
+   ]
+  ],
+  "estimated": "crest over the curving southbound lanes",
+  "disabled": "switched off (round 2): Circular Ave meets its end junction 3 m low in the survey and runs into the deck side; needs the street re-bake"
+ },
+ {
+  "id": "ocean-avenue-oc",
+  "name": "Ocean Avenue overcrossing",
+  "cnn": 9815101,
+  "at": [
+   -4040,
+   7304
+  ],
+  "pair": {
+   "cnn": 9815201,
+   "at": [
+    -4040,
+    7294
+   ],
+   "trim": [
+    1,
+    0
+   ]
+  },
+  "p0": 0,
+  "p1": 100,
+  "evidence": "Caltrans 34-0094 Ocean Avenue OC: 74.7 m, 29.3 m, 4 spans, 4.52 m, walks 2.4/2.4 m",
+  "trim": [
+   1,
+   0
+  ]
+ },
+ {
+  "id": "geneva-avenue-oc",
+  "name": "Geneva Avenue overcrossing",
+  "cnn": 6130101,
+  "at": [
+   -4050,
+   7481
+  ],
+  "pair": {
+   "cnn": 6130201,
+   "at": [
+    -4050,
+    7496
+   ],
+   "trim": [
+    1,
+    1
+   ]
+  },
+  "p0": 0,
+  "p1": 72,
+  "evidence": "Caltrans 34-0095 Geneva Avenue OC: 46.3 m, 24.4 m, 2 spans, 4.42 m, walks 2.4/2.4 m",
+  "trim": [
+   1,
+   1
+  ],
+  "crest": [
+   [
+    13,
+    75.1
+   ],
+   [
+    37,
+    75.1
+   ]
+  ],
+  "estimated": "crest set for the state log clearance (4.42 m) over both I-280 carriageways; ends on the junction connectors, which the survey left 2.9 m low; 16 m blends out of the low connectors (clearance over the southbound lanes reduced to keep the ramp near the street's own grade)",
+  "blend": [
+   16,
+   16
+  ],
+  "disabled": "switched off (round 2): the span is too short for the skewed I-280 lanes beneath (both crash at the corner fills); needs a longer span from data we do not have"
+ },
+ {
+  "id": "san-jose-avenue-oc-north",
+  "name": "San Jose Avenue overcrossing",
+  "cnn": 11460000,
+  "at": [
+   -4073,
+   7784
+  ],
+  "p0": 85,
+  "p1": 153.3,
+  "crest": [
+   [
+    119,
+    82.9
+   ]
+  ],
+  "evidence": "Caltrans 34-0087 San Jose Avenue OC: 67.4 m, 22.3 m, 2 spans, 5.38 m",
+  "estimated": "crest from the clearance; the south end sits on a junction"
+ },
+ {
+  "id": "san-jose-avenue-oc-south",
+  "name": "San Jose Avenue overcrossing (I-280 off-ramp)",
+  "cnn": 11467101,
+  "at": [
+   -4573,
+   8461
+  ],
+  "p0": 60,
+  "p1": 122,
+  "crest": [
+   [
+    94,
+    96.2
+   ]
+  ],
+  "evidence": "Caltrans 34-0086 San Jose Avenue OC: 38.4 m, 12.2 m, 3 spans, 4.62 m",
+  "estimated": "crest from the clearance"
+ },
+ {
+  "id": "sloat-boulevard-sunset",
+  "name": "Sloat Boulevard over Sunset Boulevard",
+  "cnn": 11959103,
+  "at": [
+   -8078,
+   6094
+  ],
+  "pair": {
+   "cnn": 11959203,
+   "at": [
+    -8079,
+    6075
+   ]
+  },
+  "p0": 180,
+  "p1": 268,
+  "evidence": "Caltrans 34-0001 Sunset Blvd UC (Route 35): 73.2 m, 41.9 m, 6 spans, 1931; photo B06"
+ },
+ {
+  "id": "lincoln-way-sunset",
+  "name": "Lincoln Way over Sunset Boulevard",
+  "cnn": 8374201,
+  "at": [
+   -8275,
+   2669
+  ],
+  "pair": {
+   "cnn": 8374101,
+   "at": [
+    -8275,
+    2680
+   ],
+   "trim": [
+    1,
+    1
+   ]
+  },
+  "p0": 5,
+  "p1": 95,
+  "evidence": "photo B05 'Lincoln Way bridge over Sunset Boulevard'; no-node crossing, DEM cut, Sunset continuous",
+  "trim": [
+   1,
+   1
+  ]
+ },
+ {
+  "id": "junipero-serra-brotherhood",
+  "name": "Junipero Serra Boulevard over Brotherhood Way",
+  "cnn": 7710203,
+  "at": [
+   -6103,
+   8426
+  ],
+  "pair": {
+   "cnn": 7710103,
+   "at": [
+    -6085,
+    8432
+   ]
+  },
+  "p0": 130,
+  "p1": 205,
+  "evidence": "Caltrans 34-0044 Brotherhood Way UC (Route 1): 39 m, 38.5 m, 2 spans"
+ },
+ {
+  "id": "richland-avenue-bernal-cut",
+  "name": "Richland Avenue over the Bernal Cut",
+  "cnn": 11011002,
+  "at": [
+   -2166,
+   5814
+  ],
+  "p0": 0,
+  "p1": 85,
+  "evidence": "no-node crossings with San Jose Ave (continuous), DEM sag 13.5 m",
+  "estimated": "structure; no photo"
+ },
+ {
+  "id": "highland-avenue-bernal-cut",
+  "name": "Highland Avenue over the Bernal Cut",
+  "cnn": 6909000,
+  "at": [
+   -2036,
+   5676
+  ],
+  "p0": 0,
+  "p1": 72,
+  "evidence": "photo B07 taken from the bridge; no-node crossings with San Jose Ave"
+ },
+ {
+  "id": "san-jose-avenue-bosworth",
+  "name": "San Jose Avenue over Bosworth Street",
+  "cnn": 11439105,
+  "at": [
+   -2660,
+   6182
+  ],
+  "pair": {
+   "cnn": 11439203,
+   "at": [
+    -2676,
+    6169
+   ]
+  },
+  "p0": 150,
+  "p1": 235,
+  "evidence": "no-node crossings with Bosworth St (continuous), DEM sag 10.4 m",
+  "estimated": "structure from the Glen Park overcrossings; no photo"
+ },
+ {
+  "id": "paul-avenue-caltrain",
+  "name": "Paul Avenue over the Caltrain cut",
+  "cnn": 10307000,
+  "at": [
+   417,
+   7317
+  ],
+  "p0": 42,
+  "p1": 90,
+  "spanMax": 60,
+  "evidence": "DEM cut 6.8 m (the Caltrans Paul Avenue UC is US-101 over Paul, farther east)",
+  "estimated": "structure"
+ },
+ {
+  "id": "williams-avenue-caltrain",
+  "name": "Williams Avenue over the Caltrain cut",
+  "cnn": 13655000,
+  "at": [
+   536,
+   6546
+  ],
+  "p0": 30,
+  "p1": 82,
+  "spanMax": 60,
+  "evidence": "DEM cut 8 m ending at a tunnel portal",
+  "estimated": "structure",
+  "clearBuildings": [
+   [
+    154555,
+    "a 7 x 2 m structure standing on the approach fill and parapet"
+   ]
+  ]
+ },
+ {
+  "id": "evans-avenue-spur",
+  "name": "Evans Avenue over the former Ocean Shore Railroad spur",
+  "cnn": 5341000,
+  "at": [
+   431,
+   4360
+  ],
+  "p0": 98,
+  "p1": 155,
+  "spanMax": 60,
+  "evidence": "photo B08 'Evans Avenue bridge over former Ocean Shore Railroad spur'"
+ },
+ {
+  "id": "third-street-islais",
+  "name": "Third Street bridge over Islais Creek",
+  "cnn": 197101,
+  "at": [
+   1304,
+   4560
+  ],
+  "pair": {
+   "cnn": 197201,
+   "at": [
+    1292,
+    4560
+   ]
+  },
+  "p0": 140,
+  "p1": 225,
+  "bents": [],
+  "bascule": {
+   "heel": 150,
+   "toe": 213,
+   "side": -1
+  },
+  "evidence": "Commons category 'Third Street bridge over Islais Creek' (a bascule, 1949)",
+  "estimated": "counterweight side, tower size"
+ },
+ {
+  "id": "illinois-street-islais",
+  "name": "Illinois Street bridge over Islais Creek",
+  "cnn": 15166000,
+  "at": [
+   1401,
+   4648
+  ],
+  "p0": 105,
+  "p1": 265,
+  "spanMax": 40,
+  "evidence": "Commons category 'Illinois Street bridge'",
+  "estimated": "plain spans"
+ },
+ {
+  "id": "bayshore-ramp",
+  "name": "Bay Shore Boulevard over the US-101 southbound on-ramp",
+  "cnn": 2818000,
+  "at": [
+   262,
+   7675
+  ],
+  "p0": 125,
+  "p1": 185,
+  "evidence": "no-node crossing, ramp continuous through it, 4.8 m dip; 4.25 m over the ramp on the chord",
+  "estimated": "no named structure"
+ }
+]

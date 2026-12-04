@@ -12,7 +12,7 @@ const { TELEPORT_LOCATIONS, LANDMARK_SITES, blockAt, nearestRoads, getIslandBoun
 // Geographic seed provenance only. Checked EUC placement/route acceptance is covered separately.
 test('every teleport button has a measured roadway seed or an explicit authored park arrival', () => {
   const buttons = [...read('index.html').matchAll(/data-teleport="([^"]+)"/g)].map((match) => match[1]);
-  assert.deepEqual([...Object.keys(TELEPORT_LOCATIONS), 'un-plaza', 'zion'].sort(), buttons.sort());
+  assert.deepEqual([...Object.keys(TELEPORT_LOCATIONS), 'un-plaza', 'zion', 'the-castro'].sort(), buttons.sort());
   for (const [name, point] of Object.entries(TELEPORT_LOCATIONS)) {
     assert.ok(Number.isFinite(point.heading), `${name} has a heading`);
     if (point.a && point.b) {

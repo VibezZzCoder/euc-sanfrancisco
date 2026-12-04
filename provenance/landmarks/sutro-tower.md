@@ -16,6 +16,9 @@
 - https://sfstandard.com/2023/07/03/a-restaurant-on-sutro-tower-5-things-you-never-knew-about-the-citys-highest-icon/ (opened)
 - OpenStreetMap via Overpass (building:part ways 1350828175-1350853010 and others around 37.7552,-122.4529)
 
-## Model (P5)
+## Current model
+The near tower uses the reported base, waist and deck widths and the 298 m height above the site's original base. The band spacing follows the mapped parts. Individual lattice chords, panel spacing, fence and equipment building are visual estimates informed by the reservoir and Twin Peaks views, not a survey. The far tower joins each arm to the same three axes and keeps the three masts and aviation lamps.
+
+## Earlier model (P5)
 Extruded from OSM's 35 building parts: three legs in nine red/white bands, five crossarm levels, three masts to 298 m over the 254 m summit; lamps on the mast tops. **Simplified:** the lattice is drawn as solid members.
 > Retained upstream model/source notes; see [provenance scope](INDEX.md).

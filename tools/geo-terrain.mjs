@@ -24,64 +24,7 @@ export async function bakeTerrain(boxName = 'slice') {
   const w = Math.ceil((B.x1 + MARGIN - x0) / CELL) + 1;
   const h = Math.ceil((B.z1 + MARGIN - z0) / CELL) + 1;
 
-  // UTM coordinates of every sample (cell centres are at x0 + i * CELL)
-  const ux = new Float64Array(w * h);
-  const uy = new Float64Array(w * h);
-  let umin = [Infinity, Infinity], umax = [-Infinity, -Infinity];
-  for (let j = 0; j < h; j++) {
-    for (let i = 0; i < w; i++) {
-      const [lon, lat] = fromWorld(x0 + i * CELL, z0 + j * CELL);
-      const [e, n] = toUTM.forward([lon, lat]);
-      const k = j * w + i;
-      ux[k] = e;
-      uy[k] = n;
-      umin = [Math.min(umin[0], e), Math.min(umin[1], n)];
-      umax = [Math.max(umax[0], e), Math.max(umax[1], n)];
-    }
-  }
-
-  // Read the DEM windows that cover the box (one or more 10 km tiles)
-  const tiles = fs.readdirSync(path.join(RAW, 'dem')).filter((f) => /\.tif$/i.test(f));
-  const heights = new Float32Array(w * h).fill(NaN);
-  const used = []; // the tiles the box actually reads (others serve the landmark sites outside it, P5.1)
-  for (const f of tiles) {
-    const tiff = await fromFile(path.join(RAW, 'dem', f));
-    const img = await tiff.getImage();
-    const [ox, oy] = img.getOrigin();
-    const [rx, ry] = img.getResolution();
-    const W = img.getWidth(), H = img.getHeight();
-    const nodata = Number(img.getGDALNoData());
-    const c0 = Math.max(0, Math.floor((umin[0] - ox) / rx) - 3), c1 = Math.min(W, Math.ceil((umax[0] - ox) / rx) + 3);
-    const r0 = Math.max(0, Math.floor((umax[1] - oy) / ry) - 3), r1 = Math.min(H, Math.ceil((umin[1] - oy) / ry) + 3);
-    if (c1 <= c0 || r1 <= r0) continue;
-    used.push(f);
-    const [data] = await img.readRasters({ window: [c0, r0, c1, r1] });
-    const ww = c1 - c0;
-    const at = (c, r) => {
-      const v = data[(r - r0) * ww + (c - c0)];
-      return v === nodata || v < NODATA_MIN ? NaN : v;
-    };
-    // bilinear on pixel centres
-    const bil = (e, n) => {
-      const fc = (e - ox) / rx - 0.5, fr = (n - oy) / ry - 0.5;
-      const c = Math.floor(fc), r = Math.floor(fr);
-      if (c < c0 || r < r0 || c + 1 >= c1 || r + 1 >= r1) return NaN;
-      const tx = fc - c, ty = fr - r;
-      return (at(c, r) * (1 - tx) + at(c + 1, r) * tx) * (1 - ty) + (at(c, r + 1) * (1 - tx) + at(c + 1, r + 1) * tx) * ty;
-    };
-    for (let k = 0; k < w * h; k++) {
-      if (!Number.isNaN(heights[k])) continue;
-      // 2 x 2 box filter of the 1 m source: mean of 4 bilinear samples half a metre around the cell centre
-      let s = 0, n = 0;
-      for (const [dx, dy] of [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]]) {
-        const v = bil(ux[k] + dx, uy[k] + dy);
-        if (!Number.isNaN(v)) { s += v; n++; }
-      }
-      if (n) heights[k] = s / n;
-    }
-    log(`${f}: read window ${c1 - c0} x ${r1 - r0} px`);
-  }
-
+  const { heights, used } = await sampleTerrain(x0, z0, w, h, CELL);
   // Water level: the hydro-flattened bay surface is the most common exact low value
   const counts = new Map();
   for (const v of heights) if (v < 5) { const key = Math.round(v * 100); counts.set(key, (counts.get(key) || 0) + 1); }
@@ -89,41 +32,7 @@ export async function bakeTerrain(boxName = 'slice') {
   for (const [key, c] of counts) if (c > best) { best = c; waterKey = key; }
   if (waterKey === null) throw new Error('no low cells: cannot measure the water level');
   const waterLevel = waterKey / 100;
-  let missing = 0;
-  for (let k = 0; k < heights.length; k++) if (Number.isNaN(heights[k])) { heights[k] = waterLevel; missing++; }
-
-  // Light separable Gaussian (sigma = 1 cell) on land only; water stays exactly flat
-  const isWater = (v) => Math.abs(v - waterLevel) < 0.005;
-  const K = [0.0545, 0.2442, 0.4026, 0.2442, 0.0545];
-  const tmp = new Float32Array(heights.length);
-  const blur = (src, dst, step, len, lines, lineStep) => {
-    for (let l = 0; l < lines; l++) {
-      for (let i = 0; i < len; i++) {
-        const k = l * lineStep + i * step;
-        if (isWater(src[k])) { dst[k] = src[k]; continue; }
-        let s = 0, ws = 0;
-        for (let d = -2; d <= 2; d++) {
-          const ii = i + d;
-          if (ii < 0 || ii >= len) continue;
-          const v = src[l * lineStep + ii * step];
-          if (isWater(v)) continue;
-          s += v * K[d + 2]; ws += K[d + 2];
-        }
-        dst[k] = s / ws;
-      }
-    }
-  };
-  blur(heights, tmp, 1, w, h, w); // along x
-  blur(tmp, heights, w, h, w, 1); // along z
-
-  let minH = Infinity, maxH = -Infinity, waterCells = 0;
-  for (const v of heights) { if (v < minH) minH = v; if (v > maxH) maxH = v; if (isWater(v)) waterCells++; }
-  minH = Math.floor(minH) - 1;
-  maxH = Math.ceil(maxH) + 1;
-  const scale = (maxH - minH) / 65535;
-  const q = new Uint16Array(w * h);
-  for (let k = 0; k < q.length; k++) q[k] = Math.round((heights[k] - minH) / scale);
-
+  const { q, minH, maxH, scale, missing, waterCells } = encodeTerrain(heights, w, h, waterLevel);
   const header = { format: 'sf-terrain', version: 1, box: boxName, cell: CELL, originX: x0, originZ: z0, w, h, minH, maxH, scale, waterLevel, datum: 'NAVD88 m', source: used };
   const out = path.join(ROOT, `data/terrain-${boxName}.bin`);
   writeBin(out, header, q);
@@ -184,6 +93,114 @@ export async function bakeTerrain(boxName = 'slice') {
   fs.writeFileSync(path.join(ROOT, `docs/reports/terrain-${boxName}.md`), report);
   log(`terrain ${boxName}: ${w}x${h} @ ${CELL} m, ${minH}..${maxH} m, water ${waterLevel} m, ${(fs.statSync(out).size / 1e6).toFixed(2)} MB`);
   return header;
+}
+
+// Shared sampling and smoothing for the core and site patches. Sample at point centres.
+export async function sampleTerrain(x0, z0, w, h, cell, files) {
+  // UTM coordinates of every sample (cell centres are at x0 + i * cell)
+  const ux = new Float64Array(w * h);
+  const uy = new Float64Array(w * h);
+  let umin = [Infinity, Infinity], umax = [-Infinity, -Infinity];
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const [lon, lat] = fromWorld(x0 + i * cell, z0 + j * cell);
+      const [e, n] = toUTM.forward([lon, lat]);
+      const k = j * w + i;
+      ux[k] = e;
+      uy[k] = n;
+      umin = [Math.min(umin[0], e), Math.min(umin[1], n)];
+      umax = [Math.max(umax[0], e), Math.max(umax[1], n)];
+    }
+  }
+
+  // Read the DEM windows that cover the box (one or more 10 km tiles)
+  const tiles = files ?? fs.readdirSync(path.join(RAW, 'dem')).filter((f) => /SanFrancisco_B23\.tif$/i.test(f)).sort();
+  const heights = new Float32Array(w * h).fill(NaN);
+  const used = []; // the tiles the box actually reads (others serve the landmark sites outside it, P5.1)
+  for (const f of tiles) {
+    const tiff = await fromFile(path.join(RAW, 'dem', f));
+    const img = await tiff.getImage();
+    const [ox, oy] = img.getOrigin();
+    const [rx, ry] = img.getResolution();
+    if (img.getGeoKeys().ProjectedCSTypeGeoKey !== 26910 || rx !== 1 || ry !== -1) {
+      await tiff.close();
+      throw new Error(`${f}: expected a north-up 1 m NAD83 / UTM zone 10N raster`);
+    }
+    const W = img.getWidth(), H = img.getHeight();
+    const nodata = Number(img.getGDALNoData());
+    const c0 = Math.max(0, Math.floor((umin[0] - ox) / rx) - 3), c1 = Math.min(W, Math.ceil((umax[0] - ox) / rx) + 3);
+    const r0 = Math.max(0, Math.floor((umax[1] - oy) / ry) - 3), r1 = Math.min(H, Math.ceil((umin[1] - oy) / ry) + 3);
+    if (c1 <= c0 || r1 <= r0) { await tiff.close(); continue; }
+    let contributed = false;
+    const [data] = await img.readRasters({ window: [c0, r0, c1, r1] });
+    await tiff.close();
+    const ww = c1 - c0;
+    const at = (c, r) => {
+      const v = data[(r - r0) * ww + (c - c0)];
+      return v === nodata || v < NODATA_MIN ? NaN : v;
+    };
+    // bilinear on pixel centres
+    const bil = (e, n) => {
+      const fc = (e - ox) / rx - 0.5, fr = (n - oy) / ry - 0.5;
+      const c = Math.floor(fc), r = Math.floor(fr);
+      if (c < c0 || r < r0 || c + 1 >= c1 || r + 1 >= r1) return NaN;
+      const tx = fc - c, ty = fr - r;
+      return (at(c, r) * (1 - tx) + at(c + 1, r) * tx) * (1 - ty) + (at(c, r + 1) * (1 - tx) + at(c + 1, r + 1) * tx) * ty;
+    };
+    for (let k = 0; k < w * h; k++) {
+      if (!Number.isNaN(heights[k])) continue;
+      // 2 x 2 box filter of the 1 m source: mean of 4 bilinear samples half a metre around the cell centre
+      let s = 0, n = 0;
+      for (const [dx, dy] of [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]]) {
+        const v = bil(ux[k] + dx, uy[k] + dy);
+        if (!Number.isNaN(v)) { s += v; n++; }
+      }
+      if (n) { heights[k] = s / n; contributed = true; }
+    }
+    if (contributed) used.push(f);
+    log(`${f}: read window ${c1 - c0} x ${r1 - r0} px`);
+  }
+
+  return { heights, used };
+}
+
+export function encodeTerrain(heights, w, h, waterLevel) {
+  let missing = 0;
+  for (let k = 0; k < heights.length; k++) if (Number.isNaN(heights[k])) { heights[k] = waterLevel; missing++; }
+
+  // Light separable Gaussian (sigma = 1 cell) on land only; water stays exactly flat
+  const isWater = (v) => Math.abs(v - waterLevel) < 0.005;
+  const K = [0.0545, 0.2442, 0.4026, 0.2442, 0.0545];
+  const tmp = new Float32Array(heights.length);
+  const blur = (src, dst, step, len, lines, lineStep) => {
+    for (let l = 0; l < lines; l++) {
+      for (let i = 0; i < len; i++) {
+        const k = l * lineStep + i * step;
+        if (isWater(src[k])) { dst[k] = src[k]; continue; }
+        let s = 0, ws = 0;
+        for (let d = -2; d <= 2; d++) {
+          const ii = i + d;
+          if (ii < 0 || ii >= len) continue;
+          const v = src[l * lineStep + ii * step];
+          if (isWater(v)) continue;
+          s += v * K[d + 2]; ws += K[d + 2];
+        }
+        dst[k] = s / ws;
+      }
+    }
+  };
+  blur(heights, tmp, 1, w, h, w); // along x
+  blur(tmp, heights, w, h, w, 1); // along z
+
+  let minH = Infinity, maxH = -Infinity, waterCells = 0;
+  for (const v of heights) { if (v < minH) minH = v; if (v > maxH) maxH = v; if (isWater(v)) waterCells++; }
+  minH = Math.floor(minH) - 1;
+  maxH = Math.ceil(maxH) + 1;
+  const scale = (maxH - minH) / 65535;
+  const q = new Uint16Array(w * h);
+  for (let k = 0; k < q.length; k++) q[k] = Math.round((heights[k] - minH) / scale);
+
+  return { q, minH, maxH, scale, missing, waterCells };
 }
 
 // Binary container shared by the pipeline outputs: "SFB1", uint32 header bytes, JSON header (padded to 4), payload

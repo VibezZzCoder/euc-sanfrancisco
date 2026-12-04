@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as THREE from '../vendor/three/build/three.webgpu.js';
 import * as TSL from '../vendor/three/build/three.tsl.js';
+import { regionLighting } from './helpers/region-lighting.mjs';
 import { original, read, baselineAvailable, SfTerrainSampler, FrozenSampler } from './helpers/sf-regional-body-fixture.mjs';
 
 function fixture(variant) {
   const Terrain = { loaded: true, originX: 0, originZ: 0, w: 3, h: 3, cell: 2, waterLevel: -10,
-    patches: [{ rect: true, x0: 24, z0: 24, nx: 3, nz: 3, step: 2, h: new Float32Array(9).fill(2) }] };
+    patches: [] }; // Exercise an LOD-switching tile, not a fine-patch border locked at stride 1.
   const C = { x0: -16, z0: -16, x1: 48, z1: 48, step: 8, w: 9, h: 9,
     heights: Float32Array.from({ length: 81 }, (_, i) => 2 + (i % 9) * .5 + Math.floor(i / 9) * .2),
     tiles: [{ x: -16, z: -16, w: 9, h: 9, size: 64 }] };
@@ -18,7 +19,7 @@ function fixture(variant) {
       ferries: [{ name: 'CPU fixture ferry', speed: 4, pts: [[-16, -16], [48, 48]] }], cargo: [[200, 200]] },
     buildings: [{ header: { originX: 0, originZ: 0 }, records: new Int32Array([100, 100, 100, 200, 40, 60, 5000,
       12050, 100, 100, 250, 90, 80, -3000]) }], trees: new Float32Array([20, 2, 20, 10, 1300, 40, -20, 8]) };
-  const N = { THREE, TSL, Terrain, DATA: { fullRegion: data }, cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } };
+  const N = { THREE, TSL, Terrain, DATA: { fullRegion: data }, ...regionLighting(TSL) };
   for (const name of ['sf-ride-geometry', 'region']) new Function('window', 'location', variant === 'baseline' ? original(`js/${name}.js`) : read(`js/${name}.js`).toString())({ NYC: N }, { search: '' });
   const scene = new THREE.Scene(), region = N.buildSFRegion(scene);
   const s = new (variant === 'baseline' ? FrozenSampler : SfTerrainSampler)({ city: N });

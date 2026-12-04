@@ -1,5 +1,6 @@
 import { createSynthResources, createMotorVoice, setControlRate } from './audio-synthesis.js';
 import { createEventResources, playEvent, createWindVoice } from './audio-events.js';
+import { createAudioPreparation } from './audio-prepare.js';
 import { CityAudioSources } from './audio-sources.js';
 import { CityAcoustics } from './audio-acoustics.js';
 import { EucAudio, RiderAudioBanks } from './euc-audio.js';
@@ -303,7 +304,11 @@ class CityAudioSystem {
       listener.forwardX, listener.forwardY, listener.forwardZ,
       listener.upX, listener.upY, listener.upZ
     );
-    this.resources = createEventResources(context, createSynthResources(context));
+    // Buffers synthesised on the title (prepareBuffers) are used when the rate matches; the rest are made now.
+    const prepared = this.preparation, buffer = prepared?.bufferHook(context);
+    this.preparation = null;
+    this.resources = createEventResources(context, createSynthResources(context, buffer), buffer);
+    prepared?.release();
     this.mix = context.createGain();
     this.compressor = context.createDynamicsCompressor();
     this.compressor.threshold.value = -16;
@@ -720,9 +725,22 @@ class CityAudioSystem {
     this.wind.update(this.windParams, now);
   }
 
+  /** Start-up: synthesise the shared sound buffers one per task (js/audio-prepare.js) until the context exists. */
+  prepareBuffers() {
+    if (!this.supported || this.disposed || this.context || this.preparation) return;
+    const preparation = this.preparation = createAudioPreparation();
+    if (!preparation) return;
+    const next = () => {
+      if (this.preparation !== preparation || this.context || this.disposed) return;
+      if (preparation.step()) setTimeout(next, 0);
+    };
+    setTimeout(next, 0);
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.preparation?.release(); this.preparation = null;
     this.cancelRiderPreparation();
     for (const system of this.collisionSystems) system.setCollisionListener?.(null);
     document.removeEventListener('pointerdown', this.onGesture);

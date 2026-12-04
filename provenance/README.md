@@ -5,6 +5,7 @@ licence information. Curated source releases retain these records independently 
 
 | Source | Exact snapshot / retained evidence |
 |---|---|
+| Telegraph Hill stairs | `js/sf-stairs.js` follows the smooth support and separate posed-wheel seating design of VibezZzCoder's [San Juan `js/sj-stairs.js`](https://github.com/VibezZzCoder/euc-sanjuan/blob/main/js/sj-stairs.js), MIT. Consulted source file revision `412c4f13485bd8596823ad70c9993518e0c05ed9`. The curved flight geometry, support registration and wheel sampling implementation are written for SF. |
 | City | `unable12/slop-sanfrancisco@bdd5d37ed5f5cbb93402e677044f49e498b267e2`, © 2026 Kamil; derived from Mr.doob's `slop-newyork@0049a49`. Both MIT notices remain in `LICENSE`. |
 | EUC integration | NYC donor local revision `9c4cfc9e32a425d58bac36cf9e074a2aa77fac70`, runtime revision `cf56976bd21f4e29c706c7fa2ec01a1474da98a5`; [nyc-integration.json](nyc-integration.json) records copied bytes before SF changes, not current-output integrity. |
 | Graphics quality | Selective NYC local donor `4a88f172d4c1725d52e64ae4442d76a1ca6eede9`, MIT © 2026 VibezZzCoder; [graphics-quality.json](graphics-quality.json) records donor identities and SF adaptations. |

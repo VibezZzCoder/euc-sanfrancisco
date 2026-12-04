@@ -6,6 +6,7 @@ import { performance } from 'node:perf_hooks';
 import { createHash } from 'node:crypto';
 import * as THREE from '../vendor/three/build/three.webgpu.js';
 import { gitHistory } from './helpers/optional-source.mjs';
+import { withCurrentMarkings, currentRails } from './helpers/paint-layout.mjs';
 
 const root = new URL('../', import.meta.url), read = path => readFileSync(new URL(path, root), 'utf8');
 const source = read('js/road-paint.js'), history = gitHistory(root, '9028c5b');
@@ -128,7 +129,7 @@ function snapshot(f) {
 }
 
 test('one paint mesh retains exact full source, attributes, sorting bounds and material; only a reusable index prefix changes', differential, () => {
-  const before = fixture(baseline), after = fixture();
+  const before = fixture(withCurrentMarkings(currentRails(baseline), source)), after = fixture();
   try {
     const a = snapshot(before), b = snapshot(after);
     assert.deepEqual({ ...b, material: null }, { ...a, material: null });
@@ -296,7 +297,9 @@ for (const backend of ['webgl2', 'webgpu']) for (const bits of [16, 32]) test(`$
     const before = uploads; draw(narrow); assert.equal(uploads, before, 'StaticDrawUsage respects an unchanged index version');
     draw(camera(-1189, -2402, 160)); assert.ok(draws === 3 && uploads > before);
     draw(camera(1e6, 1e6, 10)); assert.equal(geometry.drawRange.count, 0);
+    assert.equal(f.mesh.count, 0, 'no instance submitted for an empty paint selection');
     draw(narrow); assert.ok(geometry.drawRange.count > 0, 'empty to visible restores a valid uploaded prefix');
+    assert.equal(f.mesh.count, 1);
   } finally { f.dispose(); }
 });
 

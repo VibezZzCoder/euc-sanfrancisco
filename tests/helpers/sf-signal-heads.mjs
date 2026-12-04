@@ -15,9 +15,9 @@ export function signalPlacements(N, network) {
   let code = signalSource.slice(start,end);
   const marker = '      signals++;';
   assert.equal(code.split(marker).length,2);
-  code = code.replace(marker, marker + '\n      metadata.push({edge:e.id,node:n.id,group:e.axisIndex,dx:e.dx,dz:e.dz});');
+  code = code.replace(marker, marker + '\n      metadata.push({edge:e.id,node:n.id,group:e.axisIndex,dx:e.dx,dz:e.dz,lx,lz,lanes:e.lanes});');
   return vm.runInNewContext(`(function(){const footprints=[],metadata=[];${code}return {mats,footprints,metadata};})()`,
-    {window:{NYC:N},network,THREE,blockAt:N.blockAt,CURB_H:N.CURB_H,SIGNAL_TIMING:N.SIGNAL_TIMING,POLE_H:6.4,HEAD_Y:5.42});
+    {window:{NYC:N},network,THREE,blockAt:N.blockAt,clearsStructure:()=>true,CURB_H:N.CURB_H,SIGNAL_TIMING:N.SIGNAL_TIMING,POLE_H:6.4,HEAD_Y:5.42});
 }
 export function actualSignalPlacements() {
   const context=vm.createContext(vm.constants.DONT_CONTEXTIFY);
@@ -29,9 +29,4 @@ export function actualSignalPlacements() {
   N.Terrain.load(header,new Uint16Array(buf.buffer.slice(buf.byteOffset+8+n,buf.byteOffset+buf.length),0,header.w*header.h));
   const network=N.buildRoadNetwork(N.BLOCKS.map(b=>({...b,block:b})),[]);
   return signalPlacements(N,network);
-}
-export function repairFunction() {
-  const start=signalSource.indexOf('function separateSignalHeads('),end=signalSource.indexOf('\nfunction buildSFStreetDetails(',start);
-  assert.ok(start>=0&&end>start);
-  return vm.runInNewContext(signalSource.slice(start,end)+'\nseparateSignalHeads;');
 }

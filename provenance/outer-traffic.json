@@ -1,0 +1,30 @@
+{
+  "description": "Per-link on-street parking meter counts (commercial streets) and posted speed limits for the outer traffic bubble, joined by CNN to data/region/streets.bin link order.",
+  "license": "DataSF exports under PDDL (provenance/data-sources.md); derived locally, no download.",
+  "inputs": {
+    "data/region/streets.bin.gz": "ad7068cd16d38c866c90832bf596fc9f73c0bb9efe26b008ccb17a055d356e10",
+    "datasf/parking-meters-city.geojson": "848e0729c066d5ba6feda537838da3b6b1eaefc27a027bb3804edd52bbfaa007",
+    "datasf/speed-limits-city.geojson": "97ac43a715d1b065a2d952076715d13df21e7512fe8138e8c6e1a88dc55cc6b5"
+  },
+  "rules": {
+    "meters": "on_offstreet_type ON, active_meter_flag M/T/P, keyed by street_seg_ctrln_id (CNN)",
+    "mph": "max posted speedlimit per CNN; 0 and 99 are not posted"
+  },
+  "counts": {
+    "links": 24534,
+    "meterRows": 33066,
+    "speedRows": 3754,
+    "commercialLinks": 1340,
+    "postedLinks": 6285
+  },
+  "outputs": {
+    "data/region/outer-traffic.bin": {
+      "sha256": "5205bc06e832ccf62d9d2b90a48852b064b161db93bab6eeb285a2e71dd3d454",
+      "bytes": 49168
+    },
+    "data/region/outer-traffic.bin.gz": {
+      "sha256": "4d207e3593b30ada9083d7f73c0eef63e226aeb8f851cb361d7684e4f8c19680",
+      "bytes": 2516
+    }
+  }
+}

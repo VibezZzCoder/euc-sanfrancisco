@@ -21,6 +21,7 @@ export const baselineAvailable = !!frozen;
 const frozenStoreURL = frozen && url(original('js/sf-static-body-store.js'));
 export const FrozenSampler = frozen && (await import(url(frozen.replace(/from '(\.\/[^']+)'/g, (_, relative) => {
   const path = `js/${relative.slice(2)}`;
+  if (relative === './sf-support-store.js') return `from '${url(original(path))}'`;
   if (path === 'js/sf-static-body-store.js') return `from '${frozenStoreURL}'`;
   assert.equal(hash(read(path)), hash(original(path)), `unchanged differential dependency ${path}`);
   return `from '${new URL(path, ROOT).href}'`;
@@ -51,23 +52,36 @@ export const options = extra => ({ city: null, grade: null, terrain: flat, water
 
 // EXACT production registration blocks, all committed regional buildings and trees.
 // No synthetic proxy corpus; rendering/terrain/core city/actors are not constructed here.
-export function regionalBodies(variant = 'candidate') {
+export function regionalBodies(variant = 'candidate', sample = null) {
   const manifestBytes = read('data/region/manifest.json'), manifest = JSON.parse(manifestBytes), digest = createHash('sha256').update(manifestBytes);
   const bin = (path, Type) => {
     const b = read(path), n = b.readUInt32LE(4); digest.update(path).update(b);
     assert.equal(b.toString('ascii', 0, 4), 'SFB1');
     return { header: JSON.parse(b.toString('utf8', 8, 8 + n)), records: new Type(b.buffer.slice(b.byteOffset + 8 + n, b.byteOffset + b.length)) };
   };
-  const { c, N } = registry(variant), code = variant === 'baseline' ? original('js/region.js') : read('js/region.js').toString();
-  c.data = { buildings: manifest.buildings.files.map(f => bin(f.url, Int32Array)), trees: bin(manifest.trees.url, Float32Array).records };
-  const a = code.indexOf('  const buildings=[],palette='), b = code.indexOf('  const buildingMeshes=', a);
+  // 65ad176 derives boxes from both wall elevations. Applying that policy in the
+  // independent packing oracle changes the old centre by at most 5.7e-14 m.
+  const { c, N } = registry(variant), code = variant === 'baseline' ? original('js/region.js')
+    .replace('y: b.y + b.h / 2', 'y: (b.y + (b.y + b.h)) / 2')
+    .replace('y: b.h / 2', 'y: ((b.y + b.h) - b.y) / 2') : read('js/region.js').toString();
+  c.data = sample ?? { buildings: manifest.buildings.files.map(f => bin(f.url, Int32Array)), trees: bin(manifest.trees.url, Float32Array).records };
+  if (variant === 'candidate') {
+    // Registration samples bridge terrain even when no patches were supplied.
+    const start = code.indexOf('function bridgeGround(');
+    const end = code.indexOf('\n}', start);
+    assert.ok(start >= 0 && end > start, 'production bridge terrain sampler');
+    vm.runInContext(code.slice(start, end + 2), c);
+  }
+  const a = code.indexOf('  const buildings=[],palette='), b = code.indexOf(variant === 'baseline' ? '  const buildingMeshes=' : '  const houseField=', a);
   const c0 = code.indexOf('  const treeGroups=new Map();', b), c1 = code.indexOf('  const matrix=', c0);
   const d = code.indexOf('    for(let i=0;i<ks.length;i++){', c1), e = code.indexOf('    const mesh=regionTrees.farChunk', d);
   assert.ok(a > 0 && b > a && c0 > b && c1 > c0 && d > c1 && e > d, 'unique production blocks');
   vm.runInContext(`(function(){const ride=window.NYC.RideGeometry;${code.slice(a, b)}${code.slice(c0, c1)}for(const [key,ks]of treeGroups){${code.slice(d, e)}}})()`, c);
   const treeCount = c.data.trees.length / 4; delete c.data;
-  assert.equal(N.ride.solids.length, 161645); assert.equal(N.ride.prisms.length, 113474); assert.equal(treeCount, 113474);
-  return { ride: N.ride, files: manifest.buildings.files.length, dataHash: digest.digest('hex'), boxes: 161645, prisms: treeCount };
+  if (!sample) {
+    assert.equal(N.ride.solids.length, 161645); assert.equal(N.ride.prisms.length, 113474); assert.equal(treeCount, 113474);
+  }
+  return { ride: N.ride, files: manifest.buildings.files.length, dataHash: digest.digest('hex'), boxes: N.ride.solids.length, prisms: treeCount };
 }
 export function pointsFor(ride, count = 256) {
   const points = [];

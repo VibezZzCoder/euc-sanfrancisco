@@ -163,12 +163,356 @@ function setShadowProxyBoxCulling(mesh) {
   };
 }
 
+// Shadow-only pages (city-perf3, 2026-11-29). The position-only shadow stand-ins (this module's triangle cells and the
+// core terrain's 8 m hill cells) were one draw per cell in each sun cascade. Stand-ins with the same parent, material,
+// index use and render order now share one vertex (and 16-bit index) buffer per page, cells in serpentine 500 m order,
+// each page at most 65,536 vertices; a page is drawn by run meshes, each a contiguous range of cells that pass exactly
+// the stand-in's own box test (its existing intersectsFrustum) for the drawing camera. Depth-only: the shadow map
+// cannot depend on submission order. Same bytes; the stand-ins leave the scene. Selection writes draw ranges only in
+// onBeforeRender (see sf-waterfront-kit.js: a pass can collect between a page's onBeforeRender and its draw).
+const PROXY_PAGE_VERTICES = 65536;
+const EMPTY_GEOMETRY = new THREE.BufferGeometry();
+const _runClip = new THREE.Matrix4(), _runFrustum = new THREE.Frustum();
+function proxyRunPage(parent, members, tests, material, indexed) {
+  const n = members.length;
+  const first = new Uint32Array(n), count = new Uint32Array(n);
+  let vertices = 0, items = 0;
+  for (let k = 0; k < n; k++) {
+    const g = members[k].geometry;
+    first[k] = items; count[k] = indexed ? g.index.count : g.attributes.position.count;
+    items += count[k]; vertices += g.attributes.position.count;
+  }
+  const pos = new Float32Array(vertices * 3), idx = indexed ? new Uint16Array(items) : null;
+  const box = new THREE.Box3();
+  for (let k = 0, v = 0; k < n; k++) {
+    const g = members[k].geometry, nv = g.attributes.position.count;
+    pos.set(g.attributes.position.array, v * 3);
+    if (idx) { const src = g.index.array; for (let j = 0; j < src.length; j++) idx[first[k] + j] = src[j] + v; }
+    if (!g.boundingBox) g.computeBoundingBox();
+    box.union(g.boundingBox);
+    v += nv;
+  }
+  const position = new THREE.BufferAttribute(pos, 3), index = idx ? new THREE.BufferAttribute(idx, 1) : null;
+  return shadowRuns({ parent, members, tests, first, count, items, position, index, box, material,
+    renderOrder: members[0].renderOrder, proxy: true });
+}
+
+// Shadow run meshes over a shared position (+ index) buffer: member k occupies items [first[k], first[k]+count[k])
+// (index entries if indexed, else vertices). Used by the stand-in pages above and the caster banks below.
+// With `eye`, the runs draw a material segment of a bank in the camera passes instead (all attributes, own material).
+function shadowRuns({ parent, members, tests, first, count, items, position, index, box, material, renderOrder, proxy,
+  eye = null }) {
+  const n = members.length, maxRuns = Math.ceil(n / 2), sphere = box.getBoundingSphere(new THREE.Sphere());
+  const wholeStart = first[0], wholeCount = first[n - 1] + count[n - 1] - first[0]; // members are contiguous
+  const collect = new Uint32Array(maxRuns * 2), draw = new Uint32Array(maxRuns * 2), clip = new Float64Array(16);
+  const page = { runs: 0, drawRuns: 0, camera: null, stamp: 0, drawStamp: -1 };
+  const select = (frustum, out) => {
+    let runs = 0, open = false;
+    for (let k = 0; k < n; k++) {
+      if (members[k].visible && tests[k].call(members[k], frustum)) {
+        if (open) out[runs * 2 - 1] += count[k];
+        else { out[runs * 2] = first[k]; out[runs * 2 + 1] = count[k]; runs++; open = true; }
+      } else open = false;
+    }
+    return runs;
+  };
+  const meshes = [];
+  let lead = null;
+  for (let r = 0; r < maxRuns; r++) {
+    const g = new THREE.BufferGeometry();
+    if (eye) for (const [name, a] of Object.entries(eye.attributes)) g.setAttribute(name, a);
+    else g.setAttribute('position', position);
+    if (index) g.setIndex(index);
+    g.boundingBox = box; g.boundingSphere = sphere;
+    g.setDrawRange(wholeStart, r ? 0 : wholeCount);
+    const mesh = new THREE.Mesh(g, material);
+    mesh.name = proxy ? 'ShadowProxy' : parent.name + (eye ? ' • run' : ' • shadow bank');
+    if (!eye) mesh.layers.set(SHADOW_PROXY_LAYER);
+    mesh.castShadow = !eye;
+    mesh.receiveShadow = eye ? eye.receiveShadow : false;
+    mesh.renderOrder = renderOrder;
+    if (proxy) mesh.userData.shadowProxy = true;
+    if (r) mesh.userData.sharesPipelineWith = meshes[0];
+    mesh.intersectsFrustum = r ? function () {
+      return lead.frustumCulled !== false && lead.visible && r < page.runs; // warm-up: the lead draws the whole page
+    } : function (frustum) {
+      page.stamp++;
+      page.runs = frustum instanceof THREE.FrustumArray ? 1 : select(frustum, collect);
+      return page.runs > 0;
+    };
+    mesh.onBeforeRender = function (_renderer, _scene, camera) {
+      if (lead.frustumCulled === false || camera.isArrayCamera) {
+        page.camera = null; draw[0] = wholeStart; draw[1] = wholeCount; page.drawRuns = 1;
+      } else {
+        _runClip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        const e = _runClip.elements;
+        let same = page.camera === camera && page.drawStamp === page.stamp;
+        for (let k = 0; same && k < 16; k++) same = clip[k] === e[k];
+        if (!same) {
+          clip.set(e); page.camera = camera; page.drawStamp = page.stamp;
+          _runFrustum.setFromProjectionMatrix(_runClip, camera.coordinateSystem, camera.reversedDepth);
+          page.drawRuns = select(_runFrustum, draw);
+        }
+      }
+      const range = this.geometry.drawRange;
+      if (r < page.drawRuns) { range.start = draw[r * 2]; range.count = draw[r * 2 + 1]; this.count = 1; }
+      else { range.start = 0; range.count = 0; this.count = 0; }
+    };
+    meshes.push(mesh);
+    parent.add(mesh);
+  }
+  lead = meshes[0];
+  lead.userData[proxy ? 'proxyRuns' : eye ? 'eyeRuns' : 'casterRuns'] = { members, runs: meshes, first, count, // tests read the layout back
+    collected: () => Array.from({ length: page.runs }, (_, r) => [collect[r * 2], collect[r * 2 + 1]]) };
+  return meshes;
+}
+
+function pageShadowProxies(scene) {
+  const identity = new THREE.Matrix4(), banks = new Map(), centre = new THREE.Vector3();
+  scene.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh || o.userData.shadowProxy !== true || !o.castShadow || !o.visible ||
+        !o.frustumCulled || o.layers.mask !== (1 << SHADOW_PROXY_LAYER) || !o.matrix.equals(identity) ||
+        Array.isArray(o.material) || o.onBeforeRender !== THREE.Mesh.prototype.onBeforeRender) return;
+    const g = o.geometry;
+    if (Object.keys(g.attributes).join() !== 'position' || g.groups.length || g.drawRange.start !== 0 ||
+        g.drawRange.count !== Infinity || (g.index && !(g.index.array instanceof Uint16Array)) ||
+        !(g.attributes.position.array instanceof Float32Array)) return;
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    centre.copy(g.boundingSphere.center).applyMatrix4(o.matrixWorld);
+    const key = [o.parent.id, o.material.id, !!g.index, o.renderOrder].join('/');
+    if (!banks.has(key)) banks.set(key, []);
+    const list = banks.get(key);
+    list.push({ mesh: o, order: list.length, iz: Math.floor(centre.z / PROXY_CELL), ix: Math.floor(centre.x / PROXY_CELL) });
+  });
+  let pages = 0;
+  for (const list of banks.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => a.iz - b.iz || (a.iz & 1 ? b.ix - a.ix : a.ix - b.ix) || a.order - b.order);
+    const indexed = !!list[0].mesh.geometry.index;
+    for (let from = 0; from < list.length;) {
+      let to = from, vertices = 0;
+      while (to < list.length && (to === from || vertices + list[to].mesh.geometry.attributes.position.count <= PROXY_PAGE_VERTICES)) {
+        vertices += list[to].mesh.geometry.attributes.position.count; to++;
+      }
+      const members = list.slice(from, to).map(e => e.mesh);
+      if (members.length > 1 && (!indexed || vertices <= PROXY_PAGE_VERTICES)) {
+        const parent = members[0].parent, tests = members.map(m => m.intersectsFrustum);
+        proxyRunPage(parent, members, tests, members[0].material, indexed);
+        // A stand-in's box test reads only its matrixWorld and the box it captured: its own arrays are garbage now.
+        for (const m of members) { parent.remove(m); m.geometry.dispose(); m.geometry = EMPTY_GEOMETRY; }
+        pages++;
+      }
+      from = to;
+    }
+  }
+  return pages;
+}
+
+// Caster banks (city-perf3, 2026-11-29). Ordinary static meshes that cast with their own material were one draw each
+// in each sun pass (the Ferry Building's seven materials, Grant Avenue's sign plates, the bridges' casters, portal
+// walls). Casters under one parent with the same attribute layout, index type, face sides and render order now
+// share their vertex (and rebased index) buffers, laid out along a Hilbert curve of their centres; each keeps its own
+// material and draws its own range in the eye pass, exactly as before (same values, same order), and stops casting.
+// The sun passes draw the bank by run meshes over contiguous casters that pass their own test (visible and
+// Three's sphere test), with a position-only depth material on the shadow layer: depth-only, order-free. Same bytes;
+// a 16-bit index stays 16-bit (banks split at 65,536 vertices). Only geometry owned by one mesh and attributes owned
+// by one geometry are banked; anything with its own render hook, custom admission, groups, morphs, interleaved,
+// dynamic or non-ordinary attributes, a draw range, or a material that moves vertices or cuts holes stays as it is.
+const NEVER_DRAWN = () => false; // module level: a closure made in bankStaticCasters would keep its scope alive
+const BANK_ROOTS = ['SFGround', 'SFLandmarks', 'SFBridges', 'ManhattanCityBlocks', 'SFStreetDetails', 'SFGradeSeparation'];
+function hilbert64(x, z) {
+  let ix = Math.max(0, Math.min(65535, Math.floor((x + 20000) / 64)));
+  let iz = Math.max(0, Math.min(65535, Math.floor((z + 20000) / 64)));
+  let d = 0;
+  for (let s = 32768; s > 0; s >>= 1) {
+    const rx = (ix & s) > 0 ? 1 : 0, rz = (iz & s) > 0 ? 1 : 0;
+    d += s * s * ((3 * rx) ^ rz);
+    if (rz === 0) { if (rx === 1) { ix = s - 1 - ix; iz = s - 1 - iz; } const t = ix; ix = iz; iz = t; }
+  }
+  return d;
+}
+// Shadow casters must not carry `alphaTest` (see createTreeMaterial in tsl-materials.js). The sun passes copy each
+// caster's `alphaTest` onto the one shared shadow material; every switch between 0 and > 0 bumps that material's
+// version, and three.js then re-hashes the node graph of every later caster's shadow render object, every frame
+// (3 ms of CPU a frame near the Ferry Building with three such casters, 2026-12-01). This moves the test into nodes
+// with the same result: the eye pass discards alpha <= a (`alphaTestNode`), the shadow pass discards where the alpha
+// three.js computes for a shadow (map alpha times colour alpha) is <= a (`maskShadowNode`). Run once before compiling.
+function nodeAlphaTestCasters(scene) {
+  const { float, reference } = window.NYC.TSL;
+  const done = new Set();
+  scene.traverse(o => {
+    if (!o.isMesh || !o.castShadow) return;
+    for (const m of [].concat(o.material)) {
+      if (!m?.isNodeMaterial || done.has(m) || !(m.alphaTest > 0) || m.alphaTestNode) continue;
+      done.add(m);
+      const a = m.alphaTest, hasMap = !!m.map?.isTexture, hasColor = !!m.colorNode?.isNode;
+      if (hasMap || hasColor) {
+        let alpha = hasMap ? reference('map', 'texture', m).a : null;
+        if (hasColor) alpha = alpha ? alpha.mul(m.colorNode.a) : m.colorNode.a;
+        const keep = alpha.greaterThan(a);
+        m.maskShadowNode = m.maskShadowNode ? m.maskShadowNode.and(keep) : keep;
+      }
+      m.alphaTestNode = float(a);
+      m.alphaTest = 0;
+      m.needsUpdate = true;
+    }
+  });
+  return done.size;
+}
+// Layers for the render walks (2026-12-01). three.js collects every visible layer-0 object in each sun cascade too
+// (frustum test, page selection, render-list entry, sort) and only then skips the ones that do not cast: about 2,000
+// objects per cascade by the end of the rework. Ordinary meshes that do not cast move to EYE_LAYER, which only the
+// eye camera renders; banked members and kit parts that never submit anything themselves (`userData.neverDrawn`) move
+// to NEVER_LAYER, which no camera renders (they keep their visibility and bounds: their pages read those). Nothing
+// drawn changes. Run once before compiling; objects made later keep layer 0 (correct, just not trimmed). A mesh that
+// starts to cast later must also get layer 0 back (`layers.enable(0)`); none does today.
+const EYE_LAYER = 4, NEVER_LAYER = 5;
+function splitRenderLayers(scene, eyeCameras) {
+  for (const camera of eyeCameras) camera.layers.enable(EYE_LAYER);
+  let eye = 0, never = 0;
+  scene.traverse(o => {
+    // Unculled objects stay (they cost the walks little), and so does the sky: the environment bake moves it into
+    // its own scene and captures it with a layer-0 cube camera.
+    if (!(o.isMesh || o.isLine || o.isPoints || o.isSprite) || o.layers.mask !== 1 || o.frustumCulled !== true ||
+      o.isSkyMesh) return;
+    if (o.userData.neverDrawn === true) { o.layers.set(NEVER_LAYER); never++; }
+    else if (o.castShadow !== true) { o.layers.set(EYE_LAYER); eye++; }
+  });
+  return { eye, never };
+}
+function bankStaticCasters(scene) {
+  const identity = new THREE.Matrix4(), centre = new THREE.Vector3();
+  const geometryUsers = new Map(), attributeUsers = new Map();
+  scene.traverse(o => {
+    const g = o.geometry; if (!g) return;
+    geometryUsers.set(g, (geometryUsers.get(g) || 0) + 1);
+    if (geometryUsers.get(g) > 1) return;
+    for (const a of [g.index, ...Object.values(g.attributes)]) if (a) attributeUsers.set(a, (attributeUsers.get(a) || 0) + 1);
+  });
+  const ordinaryAttribute = a => a.isBufferAttribute === true && !a.isInterleavedBufferAttribute && !a.isInstancedBufferAttribute &&
+    !a.isStorageBufferAttribute && a.usage === THREE.StaticDrawUsage && ArrayBuffer.isView(a.array) && a.array.length > 0 &&
+    attributeUsers.get(a) === 1 && !(a.updateRanges?.length);
+  const banks = new Map();
+  for (const name of BANK_ROOTS) scene.getObjectByName(name)?.traverse(o => {
+    if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || o.isBatchedMesh || !o.visible || !o.frustumCulled ||
+        o.layers.mask !== 1 || !o.matrix.equals(identity) || Array.isArray(o.material) ||
+        (o.castShadow ? !proxyableMaterial(o.material) : o.material.transparent || o.material.alphaToCoverage) ||
+        o.material.wireframe || !o.material.depthWrite || !o.material.depthTest || !o.material.visible || o.onBeforeRender !== THREE.Mesh.prototype.onBeforeRender ||
+        o.onBeforeShadow !== THREE.Mesh.prototype.onBeforeShadow ||
+        o.intersectsFrustum !== THREE.Mesh.prototype.intersectsFrustum || o.morphTargetInfluences || o.userData.dynamicInstances ||
+        o.userData.sharesPipelineWith || o.count !== 1) return;
+    const g = o.geometry;
+    if (geometryUsers.get(g) !== 1 || g.isInstancedBufferGeometry || g.groups.length || Object.keys(g.morphAttributes).length ||
+        g.drawRange.start !== 0 || g.drawRange.count !== Infinity || !g.attributes.position) return;
+    const attrs = Object.entries(g.attributes);
+    if (!attrs.every(([, a]) => ordinaryAttribute(a)) || (g.index && !ordinaryAttribute(g.index))) return;
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    if (!g.boundingBox) g.computeBoundingBox();
+    centre.copy(g.boundingSphere.center).applyMatrix4(o.matrixWorld);
+    const layout = attrs.map(([k, a]) => [k, a.itemSize, a.normalized, a.array.constructor.name].join(':')).join('|');
+    const key = [o.parent.id, o.castShadow, o.receiveShadow, o.material.side, o.material.shadowSide, o.renderOrder, layout,
+      g.index ? g.index.array.constructor.name : 'none'].join('/');
+    if (!banks.has(key)) banks.set(key, []);
+    const list = banks.get(key);
+    list.push({ mesh: o, order: list.length, curve: hilbert64(centre.x, centre.z) });
+  });
+  const depthMaterials = new Map();
+  let made = 0, casters = 0, eyeRuns = 0;
+  for (const list of banks.values()) {
+    if (list.length < 2) continue;
+    // Casters: laid out along the curve only, so the sun-pass runs stay long (a material-major layout split them: Market
+    // gained shadow draws). Non-casters: banked only when a material is used by two or more members, laid out by
+    // material then along the curve, and those materials get eye runs.
+    const casts = list[0].mesh.castShadow, uses = new Map();
+    for (const e of list) uses.set(e.mesh.material, (uses.get(e.mesh.material) || 0) + 1);
+    const repeated = !casts && [...uses.values()].some(n => n > 1);
+    if (!casts && !repeated) continue;
+    list.sort((a, b) => (repeated ? a.mesh.material.id - b.mesh.material.id : 0) || a.curve - b.curve || a.order - b.order);
+    const g0 = list[0].mesh.geometry, indexType = g0.index?.array.constructor;
+    const limit = indexType === Uint16Array ? 65536 : Infinity;
+    for (let from = 0; from < list.length;) {
+      let to = from, vertices = 0;
+      while (to < list.length && (to === from || vertices + list[to].mesh.geometry.attributes.position.count <= limit)) {
+        vertices += list[to].mesh.geometry.attributes.position.count; to++;
+      }
+      const members = list.slice(from, to).map(e => e.mesh);
+      from = to;
+      if (members.length < 2 || vertices > limit) continue;
+      const n = members.length, first = new Uint32Array(n), count = new Uint32Array(n);
+      let items = 0;
+      for (let k = 0; k < n; k++) {
+        const g = members[k].geometry;
+        first[k] = items; count[k] = g.index ? g.index.count : g.attributes.position.count; items += count[k];
+      }
+      const attributes = {};
+      for (const [name, a] of Object.entries(g0.attributes)) {
+        const data = new a.array.constructor(vertices * a.itemSize);
+        let offset = 0;
+        for (const m of members) { const src = m.geometry.attributes[name].array; data.set(src, offset); offset += src.length; }
+        attributes[name] = new THREE.BufferAttribute(data, a.itemSize, a.normalized);
+      }
+      let index = null;
+      if (indexType) {
+        const data = new indexType(items);
+        for (let k = 0, v = 0; k < n; k++) {
+          const g = members[k].geometry, src = g.index.array;
+          for (let j = 0; j < src.length; j++) data[first[k] + j] = src[j] + v;
+          v += g.attributes.position.count;
+        }
+        index = new THREE.BufferAttribute(data, 1);
+      }
+      const box = new THREE.Box3();
+      for (const m of members) {
+        const g = m.geometry, own = g.boundingBox, sphere = g.boundingSphere;
+        for (const [name, a] of Object.entries(attributes)) g.setAttribute(name, a);
+        const k = members.indexOf(m);
+        if (index) g.setIndex(index);
+        g.setDrawRange(first[k], count[k]);
+        g.boundingBox = own; g.boundingSphere = sphere; // a member's own bounds stay its culling bounds
+        box.union(own);
+        m.castShadow = false;
+      }
+      for (let a = 0; repeated && a < n;) {
+        let b = a + 1;
+        while (b < n && members[b].material === members[a].material) b++;
+        if (b - a > 1) {
+          const segment = members.slice(a, b), segmentBox = new THREE.Box3();
+          for (const m of segment) segmentBox.union(m.geometry.boundingBox);
+          const runs = shadowRuns({ parent: members[0].parent, members: segment, tests: segment.map(() => THREE.Mesh.prototype.intersectsFrustum),
+            first: first.subarray(a, b), count: count.subarray(a, b), items, position: attributes.position, index, box: segmentBox,
+            material: segment[0].material, renderOrder: segment[0].renderOrder, proxy: false,
+            eye: { attributes, receiveShadow: segment[0].receiveShadow } });
+          // the members keep their bounds and visibility for selection but no longer draw themselves
+          for (const m of segment) { m.intersectsFrustum = NEVER_DRAWN; m.userData.neverDrawn = true; m.userData.sharesPipelineWith = runs[0]; }
+          eyeRuns += runs.length > 0 ? 1 : 0;
+        }
+        a = b;
+      }
+      if (!casts) { made++; continue; }
+      const source = members[0].material, side = `${source.side}:${source.shadowSide}`;
+      if (!depthMaterials.has(side)) {
+        const depth = new THREE.MeshBasicNodeMaterial({ side: source.side });
+        depth.shadowSide = source.shadowSide;
+        depthMaterials.set(side, depth);
+      }
+      const tests = members.map(() => THREE.Mesh.prototype.intersectsFrustum);
+      shadowRuns({ parent: members[0].parent, members, tests, first, count, items, position: attributes.position, index,
+        box, material: depthMaterials.get(side), renderOrder: members[0].renderOrder, proxy: false });
+      made++; casters += n;
+    }
+  }
+  // The run meshes keep closures made in this function (their tests), and with them this function's whole scope:
+  // empty the construction maps, or every member's pre-bank attributes (with their arrays) stay alive for the session.
+  geometryUsers.clear(); attributeUsers.clear(); banks.clear();
+  return { banks: made, casters, eyeSegments: eyeRuns };
+}
+
 /**
  * Sets up the culling of the static city under `roots` (Object3Ds). `shadow` is the SunLightShadow whose cascade
  * cameras render the shadow stand-ins (none are made without it). Returns stats; the culling itself runs in
  * updateSceneCulling().
  */
-function setupSceneCulling(scene, roots, shadow = null) {
+function setupSceneCulling(scene, roots, shadow = null, { proxyPages = true } = {}) {
   scene.updateMatrixWorld(true);
   const stats = { chunkedMeshes: 0, chunks: 0, proxiedMeshes: 0, proxies: 0, proxyTriangles: 0 };
   const culled = [];
@@ -177,6 +521,14 @@ function setupSceneCulling(scene, roots, shadow = null) {
   const chunkable = [];
   for (const root of roots) {
     root.traverse((o) => {
+      const distance = Number.isFinite(o.userData.detailDistance) ? o.userData.detailDistance : o.userData.landmarkDrawDistance;
+      if (o.isMesh && Number.isFinite(distance)) {
+        const bounds = o.isInstancedMesh ? o : o.geometry;
+        if (!bounds.boundingSphere) bounds.computeBoundingSphere();
+        const s = bounds.boundingSphere.clone().applyMatrix4(o.matrixWorld);
+        culled.push({mesh:o, x:s.center.x, y:s.center.y, z:s.center.z, r:s.radius, d:distance});
+        return;
+      }
       if (!o.isInstancedMesh || !isStaticMesh(o) || o.count < 64 || o.count !== o.instanceMatrix.count) return;
       if (o.count * triangleCount(o.geometry) < 40000) return;
       if (!o.boundingSphere) o.computeBoundingSphere();
@@ -241,6 +593,7 @@ function setupSceneCulling(scene, roots, shadow = null) {
     const sources = [];
     for (const root of roots) {
       root.traverse((o) => {
+        if (Number.isFinite(o.userData.detailDistance)) return; // retain distance ownership for shadows too
         if (!o.castShadow || !isStaticMesh(o) || !proxyableMaterial(o.material)) return;
         if (o.isInstancedMesh && o.count !== o.instanceMatrix.count) return;
         const tris = triangleCount(o.geometry) * (o.isInstancedMesh ? o.count : 1);
@@ -340,6 +693,7 @@ function setupSceneCulling(scene, roots, shadow = null) {
       }
     }
     for (const cam of cams) cam.layers.enable(SHADOW_PROXY_LAYER);
+    if (proxyPages) stats.proxyPages = pageShadowProxies(scene); // tests pass false to inspect the stand-ins themselves
   }
 
   state.culled = culled;
@@ -351,6 +705,15 @@ const state = { culled: [] };
 // Per frame (after the warm-up frame, which must see everything): hide the chunks beyond their cull distance
 function updateSceneCulling(cameraPosition) {
   const { x, y, z } = cameraPosition;
+  const palace=window.NYC.palaceDetail;
+  if(palace){
+    const near=(x+4081.4)**2+(z+1575.7)**2+y*y < 600**2;
+    if(near!==palace.activeNear){
+      palace.activeNear=near;
+      for(const mesh of palace.near)mesh.visible=near;
+      for(const mesh of palace.far)mesh.visible=!near;
+    }
+  }
   for (const c of state.culled) {
     const dx = c.x - x;
     const dy = c.y - y;
@@ -359,5 +722,5 @@ function updateSceneCulling(cameraPosition) {
   }
 }
 
-Object.assign(window.NYC, { setupSceneCulling, updateSceneCulling, SHADOW_PROXY_LAYER });
+Object.assign(window.NYC, { setupSceneCulling, updateSceneCulling, bankStaticCasters, nodeAlphaTestCasters, splitRenderLayers, SHADOW_PROXY_LAYER, EYE_LAYER, NEVER_LAYER });
 })();

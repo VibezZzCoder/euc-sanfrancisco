@@ -125,7 +125,7 @@ for (const backend of ['wgsl', 'glsl']) for (const reversed of [false, true]) fo
         strength: TSL.uniform(.24), threshold: TSL.uniform(1.2), smoothWidth: TSL.uniform(.3), setResolutionScale() {}
       });
     };
-    const namespace = { THREE, TSL, PostFX: { bloom } };
+    const namespace = { THREE, TSL, PostFX: { bloom }, cityUniforms: { uStreetSky: TSL.uniform(new THREE.Vector3()) } };
     vm.runInNewContext(postSource, { window: { NYC: namespace } });
     const renderer = rendererStub(backend, reversed), camera = new THREE.PerspectiveCamera(56, 1280 / 720, .35, 60000);
     camera.coordinateSystem = renderer.coordinateSystem; camera._reversedDepth = reversed; camera.updateProjectionMatrix();
@@ -153,10 +153,11 @@ for (const backend of ['wgsl', 'glsl']) {
   test(`${backend}: both actual SF crowd material LODs build with the selected storage path`, () => {
     const crowd = new city.PersonCrowd(3);
     try {
-      for (const { mesh, pose } of crowd.lods) {
+      for (const [level, { mesh, pose }] of crowd.lods.entries()) {
         assert.equal(pose.getPBO(), true); assert.equal(pose.access, 'readOnly');
         assert.equal(pose.value.pbo, undefined, 'flagging PBO allocates no texture');
-        assert.equal(mesh.castShadow, true); assert.equal(mesh.receiveShadow, true);
+        // the near level (lods[0], detail 1) casts the sun shadow; the far level does not (outer street life)
+        assert.equal(mesh.castShadow, level === 0); assert.equal(mesh.receiveShadow, true);
         const builder = build(mesh, rendererStub(backend));
         assert.ok(builder.vertexShader.length > 1000);
         for (const name of ['vPersonPartA', 'vPersonPartB', 'vPersonPartC', 'vPersonSkin']) assertFlat(builder, name, backend);
@@ -247,4 +248,81 @@ test('ordered bootstrap loads destination and dynamic-body registries before the
   assert.equal(scripts[scripts.indexOf('traffic') - 1], 'sf-dynamic-bodies');
   assert.ok(scripts.indexOf('sf-dynamic-bodies') < scripts.indexOf('sf-transit'));
   assert.equal(new Set(scripts).size, scripts.length);
+});
+
+// CPU shader builders on both backends; render fixtures use the real texture and templates.
+for(const backend of ['wgsl','glsl']) test(`${backend}: regional house surface and bay materials compile with the same flat lot identity`,async()=>{
+  const {loadHouseCity}=await import('../js/sf-region-houses.js');
+  const binary=async name=>{const b=readFileSync(new URL('../'+name,import.meta.url)),offset=8+b.readUInt32LE(4);return {header:JSON.parse(b.toString('utf8',8,offset)),buf:b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength),offset};};
+  const {houses}=await loadHouseCity(binary,()=>({city:{w:2,h:2,x0:0,z0:0,step:200,heights:new Float32Array(4)},manifest:{buildings:{stats:{boxes:161645}}}}));
+  const group=new THREE.Group(),box=new THREE.BoxGeometry(1,1,1);box.translate(0,.5,0);
+  globalThis.window={NYC:city};let field;
+  try{
+    field=houses.build([{sourceOrdinal:0,x:100,y:10,z:100,w:8,h:9,d:16,rot:.28}],houses,group,box);
+    field.update(new THREE.Vector3(100,12,116));
+    for(const mesh of group.children){
+      assert.ok(new Set(Object.values(mesh.geometry.attributes).map(a=>a.data??a)).size+1<=8,'vertex and instance buffers fit the WebGPU minimum');
+      const builder=build(mesh,rendererStub(backend));
+      assertFlat(builder,'vRegionInfo',backend);assertFlat(builder,'vRegionTint',backend);
+      assert.match(builder.fragmentShader,/texture(SampleGrad|Grad)/);
+    }
+  }finally{delete globalThis.window;field?.dispose();group.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});box.dispose();}
+});
+
+test('actual near wall instance and registered body have matching extents, including after exclusion',async t=>{
+  const root=new URL('../',import.meta.url),manifest=JSON.parse(readFileSync(new URL('data/region/manifest.json',root)));
+  const binary=name=>{const b=readFileSync(new URL(name,root)),offset=8+b.readUInt32LE(4);return {header:JSON.parse(b.toString('utf8',8,offset)),buf:b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength),offset};};
+  const {loadHouseCity}=await import('../js/sf-region-houses.js'),{houses}=await loadHouseCity(binary,()=>({manifest}));
+  const region=read('../js/region.js'),register=new Function('buildings','data','ride',region.slice(region.indexOf('  const buildingCount=buildings.length;'),region.indexOf('  const houseField=')));
+  const buildings=[];
+  for(const file of manifest.buildings.files){const {header,buf,offset}=binary(file.url),q=new Int32Array(buf,offset);
+    for(let k=0;k<q.length;k+=7)buildings.push({sourceOrdinal:buildings.length,x:header.originX+q[k]*.1,z:header.originZ+q[k+1]*.1,y:q[k+2]*.1-1,h:Math.max(1,(q[k+3]-q[k+2])*.1+1),w:q[k+4]*.1,d:q[k+5]*.1,rot:q[k+6]*.0001});
+  }
+  const markerIds=new Set([1780,70950,140000,Math.max(...houses.outlines.keys())]),original=new Map();
+  let mismatches=0,identityChanges=0;
+  globalThis.window={NYC:city};
+  try{for(const omit of [false,true]){
+    const active=omit?buildings.filter(b=>![1779,70949].includes(b.sourceOrdinal)):buildings;
+    const group=new THREE.Group(),box=new THREE.BoxGeometry(1,1,1);box.translate(0,.5,0);
+    const field=houses.build(active,houses,group,box),offsets=new Map(),byName=new Map(field.chunks.map(m=>[m.name,m]));let index=0;
+    function check(lo,hi,ring){const b=active[index++],key=`SFRegionBuildings:${Math.floor(b.x/960)},${Math.floor(b.z/960)}`,mesh=byName.get(key),i=offsets.get(key)||0;
+      offsets.set(key,i+1);const matrix=mesh.instanceMatrix.array.subarray(i*16,i*16+16),drawnLo=matrix[13],drawnHi=drawnLo+matrix[5];
+      if(Math.max(Math.abs(drawnLo-lo),Math.abs(drawnHi-hi))>.0001)mismatches++;
+      if(!markerIds.has(b.sourceOrdinal))return;
+      const attrs=mesh.geometry.attributes,identity=JSON.stringify([matrix,ring,lo,hi,...['bInfo','bGround','bTint','bQuadBack','bQuadFront'].map(k=>attrs[k].array.slice(i*4,i*4+4))]);
+      if(!omit)original.set(b.sourceOrdinal,identity);else if(original.get(b.sourceOrdinal)!==identity)identityChanges++;
+    }
+    register(active,{houses},{addRegionalBox:(p,h)=>check(p.y-h.y,p.y+h.y,null),addRegionalPrism:(ring,lo,hi)=>check(lo,hi,ring)});
+    assert.equal(index,active.length);field.dispose();group.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});box.dispose();
+  }}finally{delete globalThis.window;}
+  t.diagnostic(JSON.stringify({mismatches,identityChanges,markerIds:[...markerIds]}));assert.equal(mismatches,0);assert.equal(identityChanges,0);assert.equal(original.size,4);
+});
+
+test('41527 publishes the five baked toe heights into the actual near instance stream',async()=>{
+  const {loadHouseCity}=await import('../js/sf-region-houses.js');
+  const binary=name=>{
+    const b=readFileSync(new URL('../'+name,import.meta.url)),offset=8+b.readUInt32LE(4);
+    return {header:JSON.parse(b.toString('utf8',8,offset)),buf:b.buffer.slice(b.byteOffset,b.byteOffset+b.length),offset};
+  };
+  const grid={w:2,h:2,x0:-3200,z0:3550,step:200,heights:new Float32Array(4).fill(93.5)};
+  const {houses}=await loadHouseCity(binary,()=>({city:grid,manifest:{buildings:{stats:{boxes:161645}}}}));
+  const b={sourceOrdinal:41527,x:-3138.5,z:3598.7,y:92.4,h:10,w:10.5,d:7.8,rot:.0777};
+  globalThis.window={NYC:city};
+  const box=new THREE.BoxGeometry(1,1,1);box.translate(0,.5,0);
+  const group=new THREE.Group();let field;
+  try{
+    field=houses.build([b],houses,group,box);
+    const camera=new THREE.Vector3(-3143,95,3600);
+    for(let i=0;i<8;i++)field.update(camera);
+    const near=group.children.find(m=>m.userData.dynamicInstances && m.count);
+    assert.ok(near,'a real open lot is in the near pool');
+    const a=near.geometry.attributes,base=near.instanceMatrix.array[13];
+    const heights=[a.bToe.getX(0),a.bToe.getY(0),a.bToe.getZ(0),a.bToe.getW(0),a.bEnds.getY(0)];
+    assert.equal(Math.floor(a.bGround.getW(0)/2)%2,1);
+    const slot=new DataView(houses.profile.buffer),old=93.72;
+    for(const [i,height] of heights.entries()){
+      const actual=base+height,encoded=slot.getUint16(53385*32+(10+i)*2,true);
+      assert.ok(Math.abs(actual-(old+(encoded-32768)/80))<.0001,`toe station ${i}`);
+    }
+  }finally{field?.dispose();group.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});box.dispose();delete globalThis.window;}
 });

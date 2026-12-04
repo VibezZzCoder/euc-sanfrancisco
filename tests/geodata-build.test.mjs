@@ -11,7 +11,17 @@ import { fileURLToPath } from 'node:url';
 import geoBox from './helpers/geo-box.cjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const hasRaw = fs.existsSync(path.join(root, 'data/raw/MANIFEST.json')) && fs.existsSync(path.join(root, 'tools/node_modules/geotiff'));
+// A city-wide refresh has a manifest and DEMs too, but no original core/OSM
+// inputs. Starting the historical generator would rewrite terrain-core.bin
+// before failing on its missing street records.
+const required = [
+  'tools/node_modules/geotiff', 'data/raw/MANIFEST.json',
+  ...['buildings', 'streets', 'curbs', 'sidewalks', 'signals', 'stops', 'trees', 'muni-stops',
+    'muni-routes', 'bikeways', 'landuse', 'parks', 'tall-buildings'].map(name => `data/raw/datasf/${name}-${geoBox.BOX}.geojson`),
+  ...['coast', 'piers', 'landuse', 'landmarks', 'rail', 'roads-tags'].map(name => `data/raw/osm/${name}-${geoBox.BOX}.json`),
+  'data/raw/osm/landmarks-named-landmarks.json',
+];
+const hasRaw = required.every(name => fs.existsSync(path.join(root, name)));
 
 test(`${geoBox.BOX} geodata rebuilds byte-identically from the raw data`, { skip: !hasRaw && 'needs data/raw and tools/node_modules', timeout: 300000 }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-geodata-'));

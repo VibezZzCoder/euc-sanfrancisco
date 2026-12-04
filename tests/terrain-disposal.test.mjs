@@ -45,6 +45,8 @@ function hostFixture({ compiling = false, transitioning = false, failAfterGround
   };
   const failure = new Error('failure at first stage after ground');
   const env = {
+    // the night look (js/night-look.js) read by the host's lighting set-up
+    location: { search: '' }, parseNightLook: () => 0, nightLookValues: () => null, setNightLookUniforms() {}, applyBridgeLook: () => 0,
     startup: { failed: false, onStop(fn) { cleanup = fn; } },
     startupPreparation: { abort: () => events.push('abort') },
     setGameUIEnabled(value) { assert.equal(value, false); },
@@ -56,8 +58,12 @@ function hostFixture({ compiling = false, transitioning = false, failAfterGround
     mapRenderWork: transitioning ? mapRender.promise : null,
     mapRestoreWork: transitioning ? mapRestore.promise : null,
     ownedDisposals: [], THREE: { Scene },
+    createLampPools: () => resource('lamp-pools'), buildPalaceGarden() {}, buildPresidio() {}, buildTwinPeaks() {},
+    createTwinPeaksOwnership: () => ({}),
+    buildBridgesWithVisitorSites: () => ({}),
     city: {
-      LightingSystem: class { dispose() { events.push('lighting-dispose'); } },
+      DATA: {},
+      LightingSystem: class { setNightLook() {} dispose() { events.push('lighting-dispose'); } },
       loadCityData: async () => {},
       buildSFGround(scene) {
         events.push('ground-build');
@@ -83,7 +89,7 @@ function hostFixture({ compiling = false, transitioning = false, failAfterGround
 function assertDisposedInOrder(f) {
   assert.deepEqual(f.events.filter(event => event.endsWith('-dispose') || event === 'scene-clear'), [
     'terrain-cpu-dispose', 'geometry-dispose', 'material-dispose', 'texture-dispose',
-    'lighting-dispose', 'environment-dispose', 'scene-clear', 'renderer-dispose'
+    'lamp-pools-dispose', 'lighting-dispose', 'environment-dispose', 'scene-clear', 'renderer-dispose'
   ], 'actual ground registration runs CPU cleanup before the scene-attached resources and renderer');
   assert.deepEqual(f.errors, []);
 }

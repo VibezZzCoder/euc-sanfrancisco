@@ -117,6 +117,7 @@ function buildRoadNetwork(sidewalks, obstacles) {
   //    is shorter than JUNCTION_MERGE (offset corners, divided roads); a street's bends get shape nodes, so every edge
   //    stays straight. Each run remembers its centreline link, for the stop signs facing traffic at its ends (9.)
   const RG = window.NYC.GEO.roadGraph;
+  const pinchedRoads = new Set(window.NYC.DATA?.pinchedRoads);
   const genRuns = centrelineStreets();
   function centrelineStreets() {
     const runs = [];
@@ -133,7 +134,7 @@ function buildRoadNetwork(sidewalks, obstacles) {
       pts.push(pos[b]);
       let len = 0;
       for (let k = 0; k + 1 < pts.length; k++) len += Math.hypot(pts[k + 1].x - pts[k].x, pts[k + 1].z - pts[k].z);
-      links.push({ li, a, b, name: RG.names[ni], w, lanes, dir, pts, len, tunnel: (flags & 2) !== 0, crooked: (flags & 64) !== 0 });
+      links.push({ li, a, b, name: RG.names[ni], w, lanes, dir, pts, len, tunnel: (flags & 2) !== 0, noDivider: !!(flags & 32) || pinchedRoads.has(li), crooked: (flags & 64) !== 0 });
     });
     const parent = pos.map((_, i) => i);
     const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
@@ -226,9 +227,14 @@ function buildRoadNetwork(sidewalks, obstacles) {
       return { ...b, p0: b.p0 - off, p1: b.p1 - off, pts: own.pts, cum: own.cum };
     }
     const DEG = Math.PI / 180;
+    // Node ids stay those of the mapped block (data/parking-core.bin seeds its bays by edge node ids): the designed
+    // block's middle node takes the number of the mapped middle node (Montclair Terrace's mouth, which leaves the
+    // network with Montclair), or the last number if that one stays (city-config.js planCrookedBlock; ids are keys)
+    const plan = window.NYC.lombardPlan;
     for (const l of links) {
       const A = junction(find(l.a));
       const B = junction(find(l.b));
+      if (plan) for (const n of [A, B]) { if (n.rg.includes(plan.midNode)) n.lateId = true; if (n.rg.includes(plan.mappedMid)) n.midSlot = true; }
       if (A === B) continue;
       const pts = [{ x: A.x, z: A.z }, ...l.pts.slice(1, -1), { x: B.x, z: B.z }];
       // stations along it: the ends and every bend over 12° at least 15 m from the last station and from the far end,
@@ -258,6 +264,8 @@ function buildRoadNetwork(sidewalks, obstacles) {
         // (Lombard's crooked block: a station at each of its hairpins' bends, 8 m apart or more: no edge is shorter)
         if ((turn < 12 * DEG && !strays(k + 1)) || (l.crooked ? d0 < 8 || rest < 8 : d0 < 15 || rest < 15)) continue;
         const s = { x: p1.x, z: p1.z, hx: 0, hz: 0, signal: false, in: [], out: [], general: true, shape: true, rg: [] };
+        // a designed hairpin (city-config.js planCrookedBlock): stop back by the fillet's tangent length
+        if (l.crooked) s.trim = window.NYC.lombardPlan?.trimAt(p1.x, p1.z);
         nodes.push(s);
         stations.push(s);
         arcs.push(arc);
@@ -273,7 +281,7 @@ function buildRoadNetwork(sidewalks, obstacles) {
           from: stations[k], to: stations[k + 1], ...lanes, name: l.name,
           // a tunnel or bridge: where its run lies along the link (arcs at its two ends) and the link's span (spans())
           bore: bore && { ...bore, a0: arcs[k], a1: arcs[k + 1] },
-          crooked: l.crooked,
+          crooked: l.crooked, noDivider: l.noDivider,
           // the centreline node & link where traffic arrives at a junction: its far end going forwards, its near end
           // going back
           arriveFwd: k + 2 === stations.length ? { node: l.b, link: l.li } : null,
@@ -306,7 +314,7 @@ function buildRoadNetwork(sidewalks, obstacles) {
     }
     return g;
   }
-  function addEdgeGeneral(from, to, axis, lanes, half, divided, arrive, name, bore = null, crooked = false) {
+  function addEdgeGeneral(from, to, axis, lanes, half, divided, arrive, name, bore = null, crooked = false, noDivider = false) {
     const x0 = from.x;
     const z0 = from.z;
     const span = Math.hypot(to.x - x0, to.z - z0);
@@ -329,7 +337,7 @@ function buildRoadNetwork(sidewalks, obstacles) {
     if (!open.length) return;
     edges.push({ from, to, axis, x0, z0, dx, dz, rx: -dz, rz: dx, span, half, lanes: open.sort((p, q) => p - q), moves: [], general: true, cand: lanes, divided: !!divided, arrive, name, bore,
       // Lombard's crooked block: driven at 8 km/h (traffic.js); its sidewalks are stairs, no one walks them
-      speedCap: crooked ? 8 / 3.6 : Infinity, noWalk: crooked });
+      speedCap: crooked ? 8 / 3.6 : Infinity, noWalk: crooked, noDivider });
   }
   // A divided road drawn as two one-way roadways between the same two junctions (most of the Bowery) runs both ways
   // along one centreline here: each way keeps to the right of it, as on a two-way street, and the road is as wide as
@@ -359,8 +367,8 @@ function buildRoadNetwork(sidewalks, obstacles) {
   }
   for (const r of genRuns) {
     const tf = r.bore;
-    if (r.fwd.length) addEdgeGeneral(r.from, r.to, r.axis, r.fwd, r.half, r.divided, r.arriveFwd, r.name, tf, r.crooked);
-    if (r.back.length) addEdgeGeneral(r.to, r.from, r.axis, r.back, r.half, r.divided, r.arriveBack, r.name, tf && { ...tf, a0: tf.a1, a1: tf.a0 }, r.crooked);
+    if (r.fwd.length) addEdgeGeneral(r.from, r.to, r.axis, r.fwd, r.half, r.divided, r.arriveFwd, r.name, tf, r.crooked, r.noDivider);
+    if (r.back.length) addEdgeGeneral(r.to, r.from, r.axis, r.back, r.half, r.divided, r.arriveBack, r.name, tf && { ...tf, a0: tf.a1, a1: tf.a0 }, r.crooked, r.noDivider);
   }
   // Two edges from one node to the same next one (a service road whose ends were drawn onto its main road's junctions)
   // would drive through each other: keep the grid's, else the one with the most lanes
@@ -552,7 +560,7 @@ function buildRoadNetwork(sidewalks, obstacles) {
   // and clear of the lanes of a road merging with it or forking off it
   const goesOn = (p, q) => p.ux * q.ux + p.uz * q.uz < 0 && Math.abs(p.ux * q.uz - p.uz * q.ux) < 0.26; // q within 15° of straight on from p
   function stopBack(n, arm) {
-    if (n.shape) return 1;
+    if (n.shape) return n.trim ?? 1;
     const a = arm.lead;
     let ext = 0;
     let fork = 0;
@@ -879,8 +887,17 @@ function buildRoadNetwork(sidewalks, obstacles) {
     (e.from.out || (e.from.out = [])).push(e);
     (e.to.in || (e.to.in = [])).push(e);
   }
+  {
+    // ids in creation order; Lombard's designed middle node in the mapped middle node's place, else last (4.)
+    let id = 0;
+    const late = nodes.filter((n) => n.lateId && n.in && n.out);
+    for (const n of nodes) {
+      if (n.in && n.out) { if (!n.lateId) n.id = id++; }
+      else if (n.midSlot && late.length) late.shift().id = id++;
+    }
+    for (const n of late) n.id = id++;
+  }
   nodes = nodes.filter((n) => n.in && n.out);
-  nodes.forEach((n, i) => (n.id = i));
 
   // 8. Control from the data (DataSF Traffic Signals & Stop Signs, tools/geo-roadgraph.mjs): a junction is signalised
   //    when any centreline node it joins has a signal; otherwise every edge arriving over a centreline link with a stop
@@ -962,7 +979,12 @@ function buildRoadNetwork(sidewalks, obstacles) {
     return c;
   }
 
-  return { nodes, edges, connector, curvePoint, walkable, onSidewalk, edgeY, edgeGrade, curveY };
+  // Only sidewalk users see the landmark exclusion. The lane graph above is unchanged.
+  const grantClear = window.NYC.grantWalkClear;
+  const pedestrianClear = grantClear
+    ? (x0,x1,z0,z1) => grantClear(x0,x1,z0,z1) && walkable(x0,x1,z0,z1)
+    : walkable;
+  return { nodes, edges, connector, curvePoint, walkable: pedestrianClear, onSidewalk, edgeY, edgeGrade, curveY };
 }
 
 // Where a link leaves the ground, along its centreline pts (from its first point): a tunnel link's bore, the stretch

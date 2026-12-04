@@ -1,17 +1,16 @@
-// Real pinned Three geometry + committed terrain/roads, without a renderer or browser.
-// The general landmarks harness intentionally stubs Three and cannot validate vertex/contact agreement.
+// Lombard Street's crooked block (js/city-config.js planCrookedBlock, js/sf-lombard.js) on real pinned Three geometry
+// and the committed terrain/roads, without a renderer or browser: the plan, the drawn and registered ground, the
+// stairs, the solids and the owned terrain cut.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { createHash } = require('node:crypto');
 const { buildLandmarksHeadless, available } = require('./helpers/landmarks-build.cjs');
 
 const root = join(__dirname, '..');
 const skip = !available && 'no data';
-const near = (a, b, epsilon = 1e-7) => assert.ok(Math.abs(a - b) <= epsilon, `${a} vs ${b} (tolerance ${epsilon})`);
 const source = name => readFileSync(join(root, `js/${name}.js`), 'utf8');
 let fixture;
 async function build() {
@@ -20,198 +19,168 @@ async function build() {
   const utils = readFileSync(join(root, 'vendor/three/examples/jsm/utils/BufferGeometryUtils.js'), 'utf8')
     .replace("from 'three'", `from '${pathToFileURL(join(root, 'vendor/three/build/three.core.js')).href}'`);
   const Addons = await import('data:text/javascript;base64,' + Buffer.from(utils).toString('base64'));
-  // Reuse decoded terrain/roads only. An empty site table skips unrelated landmark models;
-  // the unmodified runtime still builds the complete Lombard site and all of its steps.
+  // Reuse decoded terrain/roads only. An empty site table skips unrelated landmark models.
   const { NYC: inherited } = buildLandmarksHeadless();
-  const NYC = { THREE, Addons, GEO: inherited.GEO, Terrain: inherited.Terrain, LANDMARK_SITES: {},
+  inherited.Terrain.site = null;
+  const NYC = { THREE, Addons, cableTables: [], TSL: inherited.TSL, cityUniforms: inherited.cityUniforms, GEO: inherited.GEO,
+    Terrain: inherited.Terrain, LANDMARK_SITES: {}, lombardPlan: inherited.lombardPlan, blockAt: inherited.blockAt, siteOwns: inherited.siteOwns,
+    worldTier: 'full',
+    createParkLawnMaterial: () => new THREE.MeshStandardNodeMaterial(),
     createPreWarBuildingMaterial: () => new THREE.MeshStandardNodeMaterial(),
     createCurtainWallMaterial: () => new THREE.MeshStandardNodeMaterial() };
   const context = vm.createContext({ window: { NYC }, console: { info() {}, warn() {} } });
-  const runtime = source('landmarks');
-  vm.runInContext(source('sf-ride-geometry'), context);
-  vm.runInContext(runtime, context);
+  for (const name of ['sf-ride-geometry', 'sf-stairs', 'sf-lombard', 'landmarks']) vm.runInContext(source(name), context);
   const scene = new THREE.Scene();
   const result = NYC.buildLandmarks(scene);
-  const group = result.group.getObjectByName('landmark:lombard');
-  assert.ok(group, 'the real runtime generated Lombard');
-  const shrubs = group.getObjectByName('landmark:lombard-beds');
-  const flowers = group.getObjectByName('landmark:lombard-flowers');
-  const soil = group.children.find(m => m.isMesh && !m.isInstancedMesh && m.material.color.getHex() === 0x514738);
-  assert.ok(soil && shrubs && flowers, 'soil and both planting batches exist');
-  const roads = [];
-  const rg = NYC.GEO.roadGraph;
-  for (const [a, b, , , , , inner, flags] of rg.links) if (flags & 64) {
-    const points = [[rg.nodes[a * 2], rg.nodes[a * 2 + 1]]];
-    for (let k = 0; k < inner.length; k += 2) points.push([inner[k], inner[k + 1]]);
-    points.push([rg.nodes[b * 2], rg.nodes[b * 2 + 1]]);
-    for (let i = 1; i < points.length; i++) roads.push([points[i - 1], points[i]]);
-  }
-  assert.ok(roads.length > 8, 'actual switchback road segments');
-  const distance = (x, z) => Math.min(...roads.map(([[ax, az], [bx, bz]]) => {
-    const dx = bx - ax, dz = bz - az;
-    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
-    return Math.hypot(x - ax - t * dx, z - az - t * dz);
-  }));
-  fixture = { THREE, NYC, group, shrubs, flowers, soil, result, distance,
-    hash: createHash('sha256').update(runtime).digest('hex') };
+  const lod = result.group.getObjectByName('Lombard LOD');
+  assert.ok(lod, 'the runtime built Lombard');
+  lod.updateMatrixWorld(true);
+  const D = NYC.lombardDesign, P = NYC.lombardPlan;
+  fixture = { THREE, NYC, lod, D, P, result };
   return fixture;
 }
-
-function vertices(mesh, THREE) {
-  const p = mesh.geometry.attributes.position;
-  return Array.from({ length: p.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(p, i));
+const meshNamed = (lod, name) => { let found = null; lod.traverse(o => { if (o.name === name) found = o; }); return found; };
+function worldTriangles(mesh, THREE) {
+  const g = mesh.geometry, p = g.attributes.position, idx = g.index, out = [], m = mesh.matrixWorld;
+  const v = k => new THREE.Vector3().fromBufferAttribute(p, k).applyMatrix4(m);
+  const n = idx ? idx.count : p.count;
+  for (let i = 0; i < n; i += 3) out.push([0, 1, 2].map(j => v(idx ? idx.getX(i + j) : i + j)));
+  return out;
 }
 
-test('Lombard has low conforming soil contacts and no former planting box bodies', { skip }, async t => {
-  const { THREE, NYC, soil, shrubs, result, hash } = await build();
-  assert.equal(shrubs.geometry.type, 'SphereGeometry');
-  assert.ok(shrubs.count > 100, 'substantial planting retained');
-  const v = vertices(soil, THREE);
-  assert.equal(v.length, shrubs.count * 6, 'two drawn soil triangles per bed');
-  const tops = NYC.ride.tops.filter(p => p.surface === 'grass');
-  assert.ok(tops.length >= shrubs.count && tops.length <= shrubs.count * 2);
-  assert.equal(NYC.ride.solids.filter(p => p.surface === 'grass').length, 0, 'no old grass boxes');
-  assert.equal(NYC.ride.prisms.filter(p => p.surface === 'grass').length, 0, 'no replacement foliage body envelopes');
-  assert.equal(result.colliders.length, 0, 'Lombard adds no coarse collision envelopes');
-  assert.ok(NYC.ride.solids.length > 100, 'sidewalk step bodies still present');
-  assert.ok(NYC.ride.solids.every(p => p.surface === 'pavement' && Math.abs(p.halfExtents.y - 0.25) < 1e-9),
-    'all remaining bodies belong to the half-metre steps, not 0.6 m planting boxes');
-  const key = p => `${p.x},${p.z}`;
-  const drawn = new Map(v.map(p => [key(p), p]));
-  const supportVertices = new Set();
-  let maxCornerError = 0;
-  for (const p of v) {
-    const error = Math.abs(p.y - NYC.Terrain.heightAt(p.x, p.z) - 0.025);
-    maxCornerError = Math.max(maxCornerError, error);
-    assert.ok(error < 0.0002, `soil is 2.5 cm above local terrain, not a level box: ${error}`);
+test('the plan: eight hairpins of 5.5 m, the corridor between the house fronts, both intersections kept', { skip }, async () => {
+  const { P } = await build();
+  const apexes = P.pis.filter(p => p.apex);
+  assert.equal(apexes.length, 8);
+  for (const p of apexes) {
+    assert.equal(p.r, 5.5);
+    assert.ok(p.turn > 75 * Math.PI / 180, `hairpin turns ${(p.turn * 180 / Math.PI).toFixed(1)} deg`);
   }
-  for (const top of tops) {
-    assert.equal(top.layered, false);
-    for (const p of top.poly) {
-      const draw = drawn.get(key(p));
-      assert.ok(draw, 'every registered soil corner is an actual drawn vertex');
-      const y = top.plane ? top.plane.y + top.plane.dx * (p.x - top.plane.x) + top.plane.dz * (p.z - top.plane.z) : top.top;
-      near(y, draw.y, 1e-8);
-      supportVertices.add(key(p));
-    }
+  const s = P.stations.map(p => p.s);
+  const swing = Math.max(...s) - Math.min(...s);
+  assert.ok(swing > 9.5 && swing < 9.7, `peak-to-peak ${swing}`);
+  const C = P.corridor, reach = C.half + C.kerb + C.hedge;
+  assert.ok(Math.max(...s) + reach <= C.southCheek + 1e-6 && Math.min(...s) - reach >= C.northCheek - 1e-6, 'the shelf never crosses a stair cheek');
+  // monotone in t (the garden strips are graphs over t)
+  for (let i = 1; i < P.stations.length; i++) assert.ok(P.stations[i].t > P.stations[i - 1].t);
+  assert.ok(Math.abs(P.stations[0].t) < 1e-9 && Math.abs(P.stations.at(-1).t - P.axis.length) < 1e-9);
+});
+
+test('the brick faces up, measures metres in its UVs, and is the registered support the wheel meets', { skip }, async () => {
+  const { THREE, NYC, lod, D } = await build();
+  const brick = meshNamed(lod, 'Lombard • brick');
+  const tris = worldTriangles(brick, THREE);
+  let maxSlope = 0;
+  for (const [a, b, c] of tris) {
+    const n = b.clone().sub(a).cross(c.clone().sub(a));
+    assert.ok(n.y > 0, 'every brick triangle faces up');
+    maxSlope = Math.max(maxSlope, Math.hypot(n.x, n.z) / n.y);
   }
-  assert.equal(supportVertices.size, drawn.size, 'no unsupported drawn soil corners');
+  assert.ok(maxSlope < 0.36, `steepest brick facet ${maxSlope}`);
+  const uv = brick.geometry.attributes.uv;
+  let across = 0; for (let i = 0; i < uv.count; i++) across = Math.max(across, uv.getY(i));
+  assert.ok(Math.abs(across - 4.2) < 1e-5, 'across UV is the 4.2 m width');
   const { SfTerrainSampler } = await import('../js/sf-terrain-sampler.js');
   const sampler = new SfTerrainSampler({ city: NYC });
-  let maxContactError = 0;
-  for (let i = 0; i < v.length; i += 3) {
-    const [a, b, c] = v.slice(i, i + 3);
-    const x = (a.x + b.x + c.x) / 3, z = (a.z + b.z + c.z) / 3, y = (a.y + b.y + c.y) / 3;
-    const ground = sampler.sampleGround(x, z, { normal: {} }, y);
-    assert.ok(ground.registered && ground.surface === 'grass', 'native sampler selects the soil facet');
-    const geometricNormal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
-    assert.ok(geometricNormal.y > 0, 'soil triangles face upward');
-    const drawnNormal = new THREE.Vector3().fromBufferAttribute(soil.geometry.attributes.normal, i);
-    assert.ok(drawnNormal.distanceTo(geometricNormal) < 1e-6, 'drawn soil normals match triangle geometry');
-    const contactNormal = new THREE.Vector3(ground.normal.x, ground.normal.y, ground.normal.z);
-    assert.ok(contactNormal.distanceTo(geometricNormal) < 1e-7, 'native soil normals match drawn geometry');
-    const error = Math.abs(ground.height - y);
-    maxContactError = Math.max(maxContactError, error);
-    assert.ok(error < 1e-7, 'drawn triangle centroid agrees with native contact');
+  let worst = 0;
+  for (let i = 0; i < tris.length; i += 7) {
+    const [a, b, c] = tris[i], x = (a.x + b.x + c.x) / 3, y = (a.y + b.y + c.y) / 3, z = (a.z + b.z + c.z) / 3;
+    const g = sampler.sampleGround(x, z, { normal: {} }, y + 0.3);
+    assert.ok(g.registered && g.surface === 'brick', 'the native sampler selects the brick');
+    worst = Math.max(worst, Math.abs(g.height - y));
   }
-  t.diagnostic(JSON.stringify({ sourceSHA256: hash, beds: shrubs.count, soilTriangles: v.length / 3,
-    soilSupports: tops.length, stepBodies: NYC.ride.solids.length, maxCornerError, maxContactError }));
+  assert.ok(worst < 1e-4, `brick drawn and ridden agree within ${worst}`);
+  // the drawn ground answers Terrain.heightAt inside the block (cars, cameras)
+  const [x, z] = D.plan.world(60, D.centreS(60));
+  assert.ok(Math.abs(NYC.Terrain.heightAt(x, z) - D.groundAt(60, D.centreS(60))) < 1e-9);
 });
 
-test('every Lombard soil cell and full planting footprint clears the 5.6 m road ribbon', { skip }, async t => {
-  const { THREE, shrubs, flowers, soil, distance } = await build();
-  const v = vertices(soil, THREE), matrix = new THREE.Matrix4();
-  let minSoil = Infinity, minCellBound = Infinity, minShrubBound = Infinity, minFlowerBound = Infinity;
-  for (let i = 0; i < shrubs.count; i++) {
-    shrubs.getMatrixAt(i, matrix);
-    const center = new THREE.Vector3().setFromMatrixPosition(matrix);
-    let cellRadius = 0;
-    for (const p of v.slice(i * 6, i * 6 + 6)) {
-      const clearance = distance(p.x, p.z) - 2.8;
-      minSoil = Math.min(minSoil, clearance);
-      assert.ok(clearance >= 0.2498, `soil corner clears ribbon by 25 cm: ${clearance}`);
-      cellRadius = Math.max(cellRadius, Math.hypot(p.x - center.x, p.z - center.z));
-    }
-    // Distance to a segment union is 1-Lipschitz: this bound proves the entire
-    // cell interior/edges clear too, not just its corners. Allow Float32 storage error.
-    const bound = distance(center.x, center.z) - cellRadius - 2.8;
-    minCellBound = Math.min(minCellBound, bound);
-    assert.ok(bound >= 0.2498, `entire soil cell clears ribbon: ${bound}`);
+test('crossfall at most 4%, centreline grade even, stairs smooth and monotone', { skip }, async () => {
+  const { D } = await build();
+  const C = D.C;
+  for (let sigma = D.sigma0 + 3; sigma < D.sigma1 - 3; sigma += 0.5) {
+    const i = D.st.findIndex(p => p.sigma >= sigma), p = D.st[i];
+    const a = D.brick(p.sigma, -1.8, p.t - 1.8 * p.nt, p.s - 1.8 * p.ns), b = D.brick(p.sigma, 1.8, p.t + 1.8 * p.nt, p.s + 1.8 * p.ns);
+    assert.ok(Math.abs(a - b) / 3.6 <= 0.04, `crossfall at sigma ${sigma}`);
   }
-  for (const mesh of [shrubs, flowers]) {
-    const local = vertices(mesh, THREE);
-    for (let i = 0; i < mesh.count; i++) {
-      mesh.getMatrixAt(i, matrix);
-      const e = matrix.elements;
-      // Conservative projected bounding circle from each actual instance's
-      // X/Z transform rows (Frobenius upper bound on the projected unit sphere).
-      const radius = Math.hypot(e[0], e[4], e[8], e[2], e[6], e[10]);
-      const bound = distance(e[12], e[14]) - radius - 2.8;
-      assert.ok(bound >= 0.2498, `whole ${mesh.name} footprint clears ribbon by 25 cm: ${bound}`);
-      if (mesh === shrubs) minShrubBound = Math.min(minShrubBound, bound);
-      else minFlowerBound = Math.min(minFlowerBound, bound);
-      for (const p of local) {
-        const world = p.clone().applyMatrix4(matrix);
-        assert.ok(distance(world.x, world.z) - 2.8 > 0.25, 'every transformed planting vertex clears ribbon');
-      }
+  for (const S of Object.values(D.stairs)) {
+    let previous = Infinity, crest = Infinity;
+    for (let k = 1; k + 1 < S.y.length; k++) {
+      assert.ok(S.y[k] <= previous + 1e-9, 'the nosing line never rises downhill'); previous = S.y[k];
+      const c = (S.y[k + 1] - 2 * S.y[k] + S.y[k - 1]) / (S.step * S.step);
+      if (c < 0) crest = Math.min(crest, -1 / c);
     }
+    assert.ok(crest > 9.8, `crest radius ${crest} m: no lift at 8 m/s`);
+    // the ends meet each intersection's own surface
+    assert.ok(Math.abs(S.nose(C.start) - S.y[0]) < 1e-9 && Math.abs(S.nose(C.end) - S.y.at(-1)) < 1e-9);
   }
-  t.diagnostic(JSON.stringify({ minSoilCornerClearance: minSoil, minWholeCellClearance: minCellBound,
-    minWholeShrubClearanceBound: minShrubBound, minWholeFlowerClearanceBound: minFlowerBound }));
 });
 
-test('Lombard geometry, normals, slope alignment and colors are finite with bounded measured cost', { skip }, async t => {
-  const { THREE, NYC, group, shrubs, flowers } = await build();
-  const matrix = new THREE.Matrix4(), normalMatrix = new THREE.Matrix3();
-  let triangles = 0, bytes = 0, draws = 0;
-  group.traverse(mesh => {
-    if (!mesh.isMesh) return;
-    draws++;
-    const g = mesh.geometry;
-    triangles += (g.index ? g.index.count : g.attributes.position.count) / 3 * (mesh.isInstancedMesh ? mesh.count : 1);
-    for (const [name, attr] of Object.entries(g.attributes)) {
-      bytes += attr.array.byteLength;
-      assert.ok(Array.from(attr.array).every(Number.isFinite), `${mesh.name} ${name} finite`);
+test('stairs, rails, lamps and trees: solids as drawn; planting passes; the owned rectangle is cut and claimed', { skip }, async () => {
+  const { NYC, lod, D, P } = await build();
+  const prisms = NYC.ride.prisms, boxes = NYC.ride.solids;
+  const rails = prisms.filter(p => p.source === 'lombard-rail');
+  assert.ok(rails.length > 400, `rail solids ${rails.length}`);
+  for (const r of rails) {
+    for (const v of r.outer) {
+      const [t, s] = P.local(v.x, v.z);
+      assert.ok(t >= D.C.start - 0.5 && t <= D.C.end + 0.5 && (s < -9.6 || s > 5.2), 'rails stand on the stair cheeks');
     }
-    if (g.index) {
-      bytes += g.index.array.byteLength;
-      assert.ok(Array.from(g.index.array).every(i => i >= 0 && i < g.attributes.position.count), 'valid indices');
+    assert.ok(r.maxY - r.minY > 1, 'rails stop a rider');
+  }
+  assert.equal(boxes.filter(b => b.source === 'lombard-lamp').length, 6);
+  for (const name of ['Lombard • hydrangeas', 'Lombard • hydrangea heads']) assert.ok(meshNamed(lod, name)?.count > 300, name);
+  assert.equal(prisms.filter(p => p.source === 'lombard-planting').length, 0, 'planting has no bodies');
+  const cut = NYC.siteTerrainCuts.at(-1);
+  assert.equal(cut.planes.length, 5);
+  const inside = (t, s) => { const [x, z] = P.world(t, s); return cut.planes.every(q => q[0] * x + q[1] * 50 + q[2] * z + q[3] >= 0); };
+  assert.ok(inside(70, 0) && inside(10, -11.7) && inside(140, 7.3) && !inside(5, 0) && !inside(70, -12) && !inside(70, 7.5));
+  assert.ok(NYC.siteOwns(...P.world(70, 0)) && !NYC.siteOwns(...P.world(70, -13)));
+  // the far mesh stands in for the whole site in a few hundred triangles
+  assert.ok(NYC.lombardDesign && meshNamed(lod, 'Lombard • far').geometry.index.count / 3 < 1500);
+});
+
+// Plan-view coverage of a mesh's non-vertical triangles at block-frame points, through a t-binned index.
+function coverage(mesh, P, THREE) {
+  const tris = worldTriangles(mesh, THREE).map(([a, b, c]) => {
+    const [at, as] = P.local(a.x, a.z), [bt, bs] = P.local(b.x, b.z), [ct, cs] = P.local(c.x, c.z);
+    const area = (bt - at) * (cs - as) - (bs - as) * (ct - at);
+    return { at, as, bt, bs, ct, cs, area, y: [a.y, b.y, c.y] };
+  }).filter(t => Math.abs(t.area) > 1e-9);
+  const bins = new Map(), bin = t => Math.floor(t);
+  for (const tr of tris) for (let k = bin(Math.min(tr.at, tr.bt, tr.ct)); k <= bin(Math.max(tr.at, tr.bt, tr.ct)); k++) {
+    if (!bins.has(k)) bins.set(k, []); bins.get(k).push(tr);
+  }
+  return (t, s) => {
+    const hits = [];
+    for (const tr of bins.get(bin(t)) || []) {
+      const w0 = ((tr.bt - t) * (tr.cs - s) - (tr.bs - s) * (tr.ct - t)) / tr.area;
+      const w1 = ((tr.ct - t) * (tr.as - s) - (tr.cs - s) * (tr.at - t)) / tr.area;
+      const w2 = 1 - w0 - w1;
+      if (w0 >= -1e-9 && w1 >= -1e-9 && w2 >= -1e-9) hits.push(w0 * tr.y[0] + w1 * tr.y[1] + w2 * tr.y[2]);
     }
-    const normals = g.attributes.normal;
-    assert.ok(normals, 'actual normals exist');
-    for (let i = 0; i < normals.count; i++) near(Math.hypot(normals.getX(i), normals.getY(i), normals.getZ(i)), 1, 1e-5);
-    assert.ok([mesh.material.color.r, mesh.material.color.g, mesh.material.color.b, mesh.material.roughness].every(Number.isFinite));
-    if (!mesh.isInstancedMesh) return;
-    assert.ok(mesh.instanceColor, 'instance color buffer exists');
-    for (const attr of [mesh.instanceMatrix, mesh.instanceColor]) {
-      bytes += attr.array.byteLength;
-      assert.ok(Array.from(attr.array).every(Number.isFinite), 'finite instance attributes');
-    }
-    assert.ok(Array.from(mesh.instanceColor.array).every(c => c >= 0 && c <= 1), 'bounded linear RGB');
-    for (let i = 0; i < mesh.count; i++) {
-      mesh.getMatrixAt(i, matrix);
-      assert.ok(matrix.determinant() > 0, 'non-degenerate positive instance transform');
-      normalMatrix.getNormalMatrix(matrix);
-      for (let k = 0; k < normals.count; k++) {
-        const n = new THREE.Vector3().fromBufferAttribute(normals, k).applyNormalMatrix(normalMatrix);
-        assert.ok([n.x, n.y, n.z].every(Number.isFinite), 'finite transformed normals');
-        near(n.length(), 1, 1e-7);
-      }
-      const up = new THREE.Vector3(0, 1, 0).transformDirection(matrix);
-      const parentMatrix = new THREE.Matrix4();
-      shrubs.getMatrixAt(mesh === shrubs ? i : Math.floor(i / 3), parentMatrix);
-      const { x, z } = new THREE.Vector3().setFromMatrixPosition(parentMatrix);
-      const expected = new THREE.Vector3(NYC.Terrain.heightAt(x - 0.25, z) - NYC.Terrain.heightAt(x + 0.25, z),
-        0.5, NYC.Terrain.heightAt(x, z - 0.25) - NYC.Terrain.heightAt(x, z + 0.25)).normalize();
-      assert.ok(up.distanceTo(expected) < 0.0002, 'shrubs and flower heads follow local ground normal');
-    }
-  });
-  assert.equal(flowers.count, shrubs.count * 3);
-  assert.equal(draws, 5, 'brick, soil, steps, shrub and flower batches only');
-  const stats = NYC.landmarkStats.find(p => p.slug === 'lombard-street');
-  assert.equal(stats.draws, draws);
-  assert.equal(stats.tris, triangles, 'reported triangle cost equals actual generated geometry');
-  assert.ok(triangles < 60000, `bounded site triangle budget: ${triangles}`);
-  assert.ok(bytes < 1000000, `bounded site geometry/instance buffers: ${bytes}`);
-  t.diagnostic(JSON.stringify({ shrubs: shrubs.count, flowers: flowers.count, draws, triangles, geometryAndInstanceBytes: bytes }));
+    return hits;
+  };
+}
+
+test('the far level tiles the whole cut rectangle exactly once and meets the near level at its edges', { skip }, async t => {
+  const { THREE, lod, P } = await build();
+  const C = P.corridor, far = meshNamed(lod, 'Lombard • far');
+  assert.ok(far.geometry.index.count / 3 <= 1500, 'far budget');
+  const hit = coverage(far, P, THREE);
+  let points = 0, missing = 0, double = 0;
+  for (let tt = C.start + 0.0137; tt < C.end; tt += 0.2) for (let s = C.northOuter + 0.0113; s < C.southOuter; s += 0.2) {
+    const n = hit(tt, s).length; points++;
+    if (n === 0) missing++; else if (n > 1) double++;
+  }
+  assert.equal(missing, 0, 'no uncovered point'); assert.equal(double, 0, 'no point covered twice');
+  // at the rectangle's edges (5 cm inside) the far surface is near the near level's top surface
+  const nearHits = ['Lombard • brick', 'Lombard • ground and stairs'].map(n => coverage(meshNamed(lod, n), P, THREE));
+  const nearTop = (tt, s) => Math.max(...nearHits.flatMap(f => f(tt, s)));
+  let worst = { end: 0, side: 0 }, at = {};
+  const edge = (tt, s, kind) => { const f = hit(tt, s)[0], n = nearTop(tt, s); const d = Math.abs(f - n); if (d > worst[kind]) { worst[kind] = d; at[kind] = [tt, s]; } };
+  for (let s = C.northOuter + 0.05; s < C.southOuter - 0.05; s += 0.1) { edge(C.start + 0.05, s, 'end'); edge(C.end - 0.05, s, 'end'); }
+  for (let tt = C.start + 0.05; tt < C.end - 0.05; tt += 0.25) { edge(tt, C.northOuter + 0.05, 'side'); edge(tt, C.southOuter - 0.05, 'side'); }
+  t.diagnostic(JSON.stringify({ points, missing, double, triangles: far.geometry.index.count / 3, worst, at }));
+  assert.ok(worst.end < 0.05 && worst.side < 0.1, `far meets near at the edges: ${JSON.stringify(worst)}`);
 });

@@ -91,6 +91,7 @@ function addRegionalPrism(outer, minY, maxY, options) {
 // map per call; pairs become quads, never hulls that fill concave gaps or holes.
 function addTriangles(pos, idx, surface = 'pavement', options = {}) {
   if (options.packed) return addTrianglesPacked(pos, idx, surface, options);
+  if (supportCertificate && autoPack(pos, idx, surface, options)) return [];
   const records = [];
   const length = idx ? idx.length : pos.length / 3;
   const get = (i) => { const k = (idx ? idx[i] : i) * 3; return { x: pos[k], y: pos[k + 1], z: pos[k + 2] }; };
@@ -575,6 +576,37 @@ function addTrianglesPacked(pos, idx, surface, options) {
   }
   if (!run) batch.trim();
   return batch;
+}
+
+// Light world only (while a compact-support certificate is open): a large addTriangles call whose options a packed
+// batch can carry registers as its own packed batch instead of one plain record per facet (about 128 bytes of support
+// doubles per ordinary triangle against about 30 packed). The records are the ones addTriangles builds (same keys,
+// order and values; addTrianglesPacked is its typed twin), so the support answers do not change. Options a template
+// cannot carry (source, capabilities, reference heights, doubleSided, merge: false) keep the ordinary path, as do
+// small calls (a batch per few facets would crowd the compact layout's per-page batch table) and any call whose
+// merges need an exceptional top (an override map is not certifiable: the batch is withdrawn and the call registered
+// as before). A bounded number of batches keeps the compact layout under its batch limit.
+const AUTO_PACK_MIN_FACETS = 384, AUTO_PACK_BATCHES = 96;
+function autoPack(pos, idx, surface, options) {
+  if (options.merge === false || options.source !== undefined || options.capabilities !== undefined || options.doubleSided
+    || options.minReferenceY !== undefined || options.maxReferenceY !== undefined) return false;
+  const state = supportCertificate;
+  if ((state.autoBatches ?? 0) >= AUTO_PACK_BATCHES) return false;
+  const length = idx ? idx.length : pos.length / 3;
+  if (!(length / 3 >= AUTO_PACK_MIN_FACETS)) return false;
+  const typed = pos instanceof Float32Array || pos instanceof Float64Array ? pos
+    : ArrayBuffer.isView(pos) ? null : Float64Array.from(pos); // plain numbers are doubles: exact
+  if (!typed) return false;
+  const packed = { packed: true, layered: !!options.layered, shore: !!options.shore, flipWinding: !!options.flipWinding };
+  if (options.replacesTerrain !== undefined) packed.replacesTerrain = options.replacesTerrain;
+  const tops = N.ride.tops, before = tops.length;
+  const batch = addTrianglesPacked(typed, idx, surface, packed);
+  if (batch.topOverrides === null) {
+    if (tops.length > before) state.autoBatches = (state.autoBatches ?? 0) + 1;
+    return true;
+  }
+  if (tops[tops.length - 1] === batch) tops.pop(); // withdrawn before anything else was registered
+  return false;
 }
 
 N.RideGeometry = { addTop, addBox, addPrism, addRegionalBox, addRegionalPrism, addMesh, addTriangles, boxPoly, convexSlices, expandTops, PackedTops, beginCompactSupport, isCompactSupportToken,

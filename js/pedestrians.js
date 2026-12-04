@@ -932,7 +932,9 @@ class PersonCrowd {
       mesh.name = detail ? 'PeopleNear' : 'PeopleFar';
       mesh.count = 1; // one degenerate person through warm-up, including the shadow pipelines
       mesh.frustumCulled = false;
-      mesh.castShadow = castShadow;
+      // Only the near level casts a sun shadow: beyond farDistance a person's shadow is a few pixels, and the far
+      // level's own cascade draws cost more than it shows (outer street life, 2026-11-30)
+      mesh.castShadow = castShadow && detail === 1;
       mesh.receiveShadow = true;
       return { pose, mesh, count: 0, max: maxCount, hasZero: true };
     });

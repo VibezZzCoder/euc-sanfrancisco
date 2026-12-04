@@ -65,6 +65,42 @@ function annotations(o, keys) {
   return result;
 }
 
+// Sparse fields shared between facets (see the constructor): a content key for plain fields whose values are primitives
+// or plain objects of primitives (capabilities); anything else (symbols, accessors, arrays, other objects) is not shared.
+const NO_GEOMETRY = Object.freeze({ plane: undefined, poly: undefined, outer: undefined, holes: undefined });
+function primitiveKey(v) {
+  switch (typeof v) {
+    case 'string': return 's' + v.length + ':' + v;
+    case 'number': return Object.is(v, -0) ? 'n-0' : 'n' + v;
+    case 'boolean': return v ? 't' : 'f';
+    case 'undefined': return 'u';
+    default: return v === null ? 'l' : null;
+  }
+}
+function internKey(fields) {
+  let key = '';
+  for (const k of Reflect.ownKeys(fields)) {
+    if (typeof k !== 'string') return null;
+    const d = Object.getOwnPropertyDescriptor(fields, k);
+    if (!('value' in d) || !d.enumerable) return null;
+    let v = primitiveKey(d.value);
+    if (v === null) {
+      const o = d.value;
+      if (typeof o !== 'object' || Object.getPrototypeOf(o) !== Object.prototype) return null;
+      v = '{';
+      for (const j of Reflect.ownKeys(o)) {
+        const e = typeof j === 'string' ? Object.getOwnPropertyDescriptor(o, j) : null;
+        const p = e && 'value' in e && e.enumerable && e.writable && e.configurable ? primitiveKey(e.value) : null;
+        if (p === null) return null;
+        v += j.length + ':' + j + '=' + p + ';';
+      }
+      v += '}';
+    }
+    key += k.length + ':' + k + '=' + v + ';';
+  }
+  return key;
+}
+
 function ringAnnotations(ring) {
   let result;
   for (let i = 0; i < ring.length; i++) {
@@ -337,7 +373,7 @@ export class SfSupportStore {
     this.cache = new Map(); this.cacheLimit = cacheSize; this.cacheMisses = 0; this.cacheHighWater = 0;
     this.registeredGradeBores = false;
     // The trie exists only during construction, not for every future query.
-    const metadataTrie = new Map(), metaPresence = [];
+    const metadataTrie = new Map(), metaPresence = [], internedExtras = new Map();
     let id = 0, at = 0, ceiling = 0, vertices = 0, rings = 0, planes = 0, lastMeta = -1, source = 0, packedFacets = 0;
     // A later ordinary getter may change a future batch. Convert only the
     // already-written prefix; never replay a caller getter or an input iterator.
@@ -450,8 +486,16 @@ export class SfSupportStore {
         const fields = ringAnnotations(t.holes[i]);
         if (fields) (holeFields ??= new Map()).set(i, fields);
       }
-      if (extra || planeFields || polyFields || outerFields || holeFields) this.extras.set(id,
+      if (planeFields || polyFields || outerFields || holeFields) this.extras.set(id,
         { fields: extra, geometry: { plane: planeFields, poly: polyFields, outer: outerFields, holes: holeFields } });
+      else if (extra) {
+        // Phone memory: facets with the same sparse fields (a site's source tag, a feature's capabilities) share one
+        // entry; readers only copy from it (views spread `fields`; capability indexing reads it).
+        const key = internKey(extra);
+        let entry = key === null ? undefined : internedExtras.get(key);
+        if (!entry) { entry = { fields: extra, geometry: NO_GEOMETRY }; if (key !== null) internedExtras.set(key, entry); }
+        this.extras.set(id, entry);
+      }
       if (t.ceilingOffset) this.ceilingIds[ceiling++] = id;
       if (t.replacesTerrain && Number.isFinite(t.maxReferenceY)) this.registeredGradeBores = true;
       id++;

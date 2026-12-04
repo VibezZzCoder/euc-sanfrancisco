@@ -46,10 +46,11 @@ function buildLandmarksHeadless() {
   const H = b.header;
   NYC.DATA = { buildings: { header: H, table: new Float32Array(b.ab, 0, H.tableFloats), verts: new Float32Array(b.ab, H.tableFloats * 4, H.vertexFloats) } };
   Object.assign(NYC, {
-    THREE: stub(), TSL: stub(), Addons: stub(),
+    THREE: stub(), TSL: stub(), cityUniforms: stub(), Addons: stub(),
+    createParkLawnMaterial: stub,
     createPreWarBuildingMaterial: (o) => ({ opts: o, userData: {} }), createCurtainWallMaterial: (o) => ({ opts: o, userData: {} })
   });
-  for (const f of ['js/landmarks.js', 'js/sf-bridges.js']) vm.runInContext(readFileSync(join(root, f), 'utf8'), context);
+  for (const f of ['js/sf-palace.js','js/sf-ferry-building.js','js/sf-mission-dolores.js','js/landmarks.js', 'js/sf-bridges.js']) vm.runInContext(readFileSync(join(root, f), 'utf8'), context);
   const landmarks = NYC.buildLandmarks(stub());
   const bridges = NYC.buildSFBridges(stub());
   built = { NYC, landmarks, bridges, context };

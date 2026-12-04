@@ -31,7 +31,7 @@ const geometryBytes = g => Object.values(g.attributes).reduce((n, a) => n + a.ar
 let loaded;
 async function world() {
   if (loaded) return loaded;
-  const window = { NYC: { THREE, TSL, cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } } };
+  const window = { NYC: { THREE, TSL, parkLawnAlbedo: () => TSL.vec3(.1), streetSkyResponse() {}, cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } } };
   for (const name of ['sf-geodata', 'terrain']) new Function('window', source(`js/${name}.js`))(window);
   const core = bin('data/terrain-core.bin');
   window.NYC.Terrain.load(core.header, new Uint16Array(core.buf, core.offset));
@@ -58,7 +58,7 @@ test('fc9826b regional cache: committed full-exploration ceiling, repeated warm 
   const a = regionSource.indexOf('  // Dashed centre paint'), b = regionSource.indexOf('  let last=-Infinity');
   assert.ok(a >= 0 && b > a);
   // Keep the actual terrain construction, update/selection and disposal. Omit unrelated one-time scenery builders.
-  let isolated = regionSource.slice(0, a) + '  const roadMeshes=[],buildingMeshes=[],treeMeshes=[],boats=[],cargo=[],buildingCount=0;\n' + regionSource.slice(b);
+  let isolated = regionSource.slice(0, a) + '  const houseField=null,roadMeshes=[],buildingMeshes=[],treeMeshes=[],boats=[],cargo=[],buildingCount=0;\n' + regionSource.slice(b);
   isolated = onceReplace(isolated, '  const terrain=[];', '  const terrain=[]; let builds=0,disposals=0;');
   isolated = onceReplace(isolated, '    const n=Math.ceil((t.w-1)/stride),pos=[],idx=[],color=[];', '    builds++; const n=Math.ceil((t.w-1)/stride),pos=[],idx=[],color=[];');
   isolated = onceReplace(isolated, 'const geo=new THREE.BufferGeometry();geo.setAttribute', 'const geo=new THREE.BufferGeometry();geo.addEventListener("dispose",()=>disposals++);geo.setAttribute');

@@ -64,6 +64,7 @@ function regionalPaint(roads, paintIntervals) {
   const actors = Object.freeze({ network, cars: Object.freeze([{ edge: network.edges[0], speed: 4 }]),
     peds: Object.freeze([{ edge: network.edges[0], placed: true }]) });
   const N = { THREE, TSL, Terrain, DATA: { fullRegion: data }, roadNetwork: network, trafficSystem: actors,
+    parkLawnAlbedo: () => TSL.vec3(.1), streetSkyResponse() {},
     cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } };
   const window = { NYC: N }, before = structuredClone({ data, Terrain, network, actors });
   new Function('window', source('sf-ride-geometry'))(window);
@@ -291,12 +292,14 @@ function uiFor(N, manager, map) {
   // argument. Binding map directly to the manager would miss a dropped host policy.
   const main = source('main'), start = main.indexOf('  function teleportTo('), end = main.indexOf('  const mapSystem =', start);
   assert.ok(start >= 0 && end > start, 'bounded production teleport owner');
-  const requests = [], effects = [], nativeTeleport = manager.teleportActiveTo.bind(manager);
+  const requests = [], effects = [], holds = [], nativeTeleport = manager.teleportActiveTo.bind(manager);
   manager.teleportActiveTo = (...args) => { requests.push(args); return nativeTeleport(...args); };
+  // beginArrivalHold is main's arrival cover (presentation only: it may hide the next frames, never places or refuses);
+  // it is recorded here, like the camera and input resets, so a refusal is also shown to start no hold.
   const owner = new Function('controllerManager', 'mapSystem', 'city', 'touchControls', 'gamepadControls', 'cameraSystem', 'selectCamera',
-    'let dirtyView = false;\n' + main.slice(start, end) + '\nreturn { teleportTo, get dirtyView() { return dirtyView; } };')
+    'beginArrivalHold', 'let dirtyView = false;\n' + main.slice(start, end) + '\nreturn { teleportTo, get dirtyView() { return dirtyView; } };')
     (manager, map, N, { reset: () => effects.push('touch') }, { reset: () => effects.push('gamepad') },
-      { resetForTeleport: () => effects.push('camera') }, () => effects.push('select-camera'));
+      { resetForTeleport: () => effects.push('camera') }, () => effects.push('select-camera'), (...args) => holds.push(args));
   map.onTeleport = owner.teleportTo;
   const buttons = [...read('index.html').matchAll(/<button\b[^>]*\bdata-teleport=["']([^"']+)["'][^>]*>/g)]
     .map(m => ({ dataset: { teleport: m[1] } }));
@@ -307,7 +310,7 @@ function uiFor(N, manager, map) {
     ({ querySelectorAll(selector) { assert.equal(selector, '[data-teleport]'); return buttons; } },
       (button, event, callback) => { assert.equal(event, 'click'); handlers.set(button.dataset.teleport, callback); },
       N, owner.teleportTo, () => effects.push('close-popovers'));
-  return { owner, requests, effects, clickToolbar(id) {
+  return { owner, requests, effects, holds, clickToolbar(id) {
     const handler = handlers.get(id); assert.ok(handler, `${id} native toolbar binding`); handler();
   } };
 }
@@ -357,7 +360,7 @@ for (const id of ['un-plaza', 'zion']) test(`${id} map arrival obeys actual stat
       assert.equal(map.teleportToPoint(pin, pin), false, label);
       assertParkRequest(ui.requests[0], arrival);
       assert.deepEqual(placementState(manager, map), before); assert.equal(map.waypoint, previous);
-      assert.deepEqual(ui.effects, []); assert.equal(ui.owner.dirtyView, false);
+      assert.deepEqual(ui.effects, []); assert.equal(ui.owner.dirtyView, false); assert.deepEqual(ui.holds, []);
       assert.match(map.elActionStatus.textContent, /no safe EUC arrival/);
       if (moving) {
         assert.ok(queries > 0, 'native dynamic occupancy callback was actually queried');
@@ -400,7 +403,7 @@ for (const id of ['un-plaza', 'zion']) test(`${id} real map and toolbar owners r
       else ui.clickToolbar(id);
       assert.equal(ui.requests.length, 1); assertParkRequest(ui.requests[0], arrival);
       assert.deepEqual(placementState(manager, map), before, `${kind}/${entry}: refusal changes no rider/input/event/waypoint state`);
-      assert.equal(map.waypoint, previous); assert.equal(ui.owner.dirtyView, false);
+      assert.equal(map.waypoint, previous); assert.equal(ui.owner.dirtyView, false); assert.deepEqual(ui.holds, []);
       assert.deepEqual(ui.effects, entry === 'toolbar' ? ['close-popovers'] : []);
       assert.equal(admissions[0].reason, 'recover'); assert.equal(admissions[0].allowed, true, 'live standing admission really passed');
       assert.ok(admissions.every(q => q.reason === 'recover'), 'departure failure never reaches native reset');
@@ -438,7 +441,7 @@ test('ordinary map clicks and non-exact destinations retain zero-departure legac
 test('startup finalizes street/actor inputs and restores patched curbs before parks, then captures/releases the sampler registry', () => {
   const main = source('main');
   assert.match(main, /import\s*\{[^}]*buildSFSkateparks[^}]*skateparkPaintIntervals[^}]*\}\s*from\s*['"]\.\/sf-skateparks\.js['"]/);
-  assert.match(main, /buildSFRegion\(scene,\s*\{\s*paintIntervals:\s*skateparkPaintIntervals\s*\}\)/);
+  assert.match(main, /buildSFRegion\(scene,\s*\{[^}]*\bpaintIntervals:\s*skateparkPaintIntervals\b/);
   const calls = [/city\.buildRoadNetwork\(/, /city\.createTrafficSystem\(/, /cityGrid\.finishCurbSurfaces\(/,
     /finally\s*\{\s*city\.Terrain\.patchesEnabled\s*=\s*patchesEnabled/, /\bbuildSFSkateparks\(scene,\s*city\)/,
     /new ThirdPersonControllerManager\(/, /\.releaseConstructionRegistry\(city\.ride\)/];

@@ -65,13 +65,44 @@ function buildGradeSeparation(scene, network, options = {}) {
   const floors = []; // { kind, x0, z0, dx, dz, rx, rz, t0, t1, L, R, ys }
   const terrainCuts = []; // convex interiors for terrain faces/skirts; explicit registered facets own replacement support
   const geo = { road: [], wall: [], ceiling: [], masonry: [], concrete: [], light: [], paint: [] };
+  const soffitStations = [];
   const ground = (x, z) => Terrain.groundAt(x, z);
   // A surface street's roadway within r m of (x, z)
-  const onStreet = (x, z, r) => network.edges.some((e) => {
-    if (e.bore) return false;
+  const nearEdge = (e, x, z, r) => {
     const t = (x - e.x0) * e.dx + (z - e.z0) * e.dz;
     return t > -r && t < e.span + r && Math.abs((x - e.x0) * e.rx + (z - e.z0) * e.rz) < e.half + r;
-  });
+  };
+  // Same answer as testing every surface edge (it scanned all of them per column try: 0.1 s of start-up): edges are
+  // binned by the box of their roadway rectangle; a point within r of a rectangle lies within r·√2 of that box, so the
+  // cells within 1.5 r + 1 cm of the point hold every edge that can answer yes. Edges with a non-finite box are always
+  // tested. The network is final before grade separation is built.
+  let streetCells = null, streetAlways = null;
+  const STREET_CELL = 64;
+  const onStreet = (x, z, r) => {
+    if (!streetCells) {
+      streetCells = new Map(); streetAlways = [];
+      for (const e of network.edges) {
+        if (e.bore) continue;
+        const xs = [], zs = [];
+        for (const t of [0, e.span]) for (const n of [-e.half, e.half]) { xs.push(e.x0 + e.dx * t + e.rx * n); zs.push(e.z0 + e.dz * t + e.rz * n); }
+        const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+        if (![x0, x1, z0, z1].every(Number.isFinite) || Math.abs(Math.hypot(e.dx, e.dz) - 1) > 1e-9) { streetAlways.push(e); continue; }
+        for (let i = Math.floor(x0 / STREET_CELL); i <= Math.floor(x1 / STREET_CELL); i++)
+          for (let k = Math.floor(z0 / STREET_CELL); k <= Math.floor(z1 / STREET_CELL); k++) {
+            const key = i * 100000 + k;
+            let list = streetCells.get(key); if (!list) streetCells.set(key, list = []);
+            list.push(e);
+          }
+      }
+    }
+    if (streetAlways.some(e => nearEdge(e, x, z, r))) return true;
+    const m = 1.5 * r + 0.01;
+    if (!(m >= 0)) return network.edges.some(e => !e.bore && nearEdge(e, x, z, r));
+    for (let i = Math.floor((x - m) / STREET_CELL); i <= Math.floor((x + m) / STREET_CELL); i++)
+      for (let k = Math.floor((z - m) / STREET_CELL); k <= Math.floor((z + m) / STREET_CELL); k++)
+        for (const e of streetCells.get(i * 100000 + k) || []) if (nearEdge(e, x, z, r)) return true;
+    return false;
+  };
 
   // A quad from four [x, y, z] corners (counter-clockwise seen from the side it faces)
   function quad(list, a, b, c, d) {
@@ -984,9 +1015,12 @@ function buildGradeSeparation(scene, network, options = {}) {
     for (const w of ways) {
       const dense = w.dense, width = w.half * 2;
       let sinceColumn = COLUMN_STEP / 2;
+      let station = 0;
       for (let i = 0; i + 1 < dense.length; i++) {
         const p = dense[i], q = dense[i + 1];
         const L = Math.hypot(q.x - p.x, q.z - p.z) || 1;
+        const fromStation = station;
+        station += L;
         const dx = (q.x - p.x) / L, dz = (q.z - p.z) / L, rx = -dz, rz = dx;
         const gp = p.y - ground(p.x, p.z), gq = q.y - ground(q.x, q.z);
         if (!w.segments[i].drawn) continue; // same near-ground handoff used by the junction union
@@ -997,16 +1031,16 @@ function buildGradeSeparation(scene, network, options = {}) {
         };
         floorQuad(at(p, -h), at(p, h), at(q, h), at(q, -h), { source: 'grade:freeway' }, p.bridge && q.bridge ? 0.6 : DECK_T);
         if (p.bridge && q.bridge) continue; // the bridge's truss carries it (sf-bridges.js)
-        quad(geo.concrete, at(p, h, -DECK_T), at(p, -h, -DECK_T), at(q, -h, -DECK_T), at(q, h, -DECK_T));
-        quad(geo.concrete, at(p, h, -DECK_T), at(q, h, -DECK_T), at(q, h), at(p, h));
-        quad(geo.concrete, at(q, -h, -DECK_T), at(p, -h, -DECK_T), at(p, -h), at(q, -h));
+        soffitStations.push([geo.ceiling.length, fromStation, station]);
+        quad(geo.ceiling, at(p, h, -DECK_T), at(p, -h, -DECK_T), at(q, -h, -DECK_T), at(q, h, -DECK_T));
+        quad(geo.ceiling, at(p, h, -DECK_T), at(q, h, -DECK_T), at(q, h), at(p, h));
+        quad(geo.ceiling, at(q, -h, -DECK_T), at(p, -h, -DECK_T), at(p, -h), at(q, -h));
         for (const o of [-h + 0.15, h - 0.15]) {
           freewayParapet(w, i, o, dx, dz);
         }
         sinceColumn += L;
         if (sinceColumn >= COLUMN_STEP && Math.min(gp, gq) > 3.5) {
           sinceColumn = 0;
-          const g = ground(q.x, q.z);
           // a column over a street under the deck moves across to the nearest place clear of its roadway, or is left out
           const placed = [];
           for (const o0 of width > 14 ? [-width / 4, width / 4] : [0]) {
@@ -1019,8 +1053,23 @@ function buildGradeSeparation(scene, network, options = {}) {
             if (o === null || placed.some((p) => Math.abs(p - o) < 2)) continue;
             placed.push(o);
             const [cx, , cz] = at(q, o);
-            box(geo.concrete, cx, cz, dx, dz, 1.6, 1.6, g - 0.5, q.y - DECK_T);
-            collider(cx, cz, dx, dz, 1.6, 1.6, g - 1, q.y - DECK_T);
+            const g = ground(cx, cz), soffit = q.y - DECK_T;
+            // Leave short piers plain. On tall piers each bearing sits between
+            // the transverse cap and the deck, above normal street clearance.
+            const capped = soffit - g > 6;
+            const columnTop = capped ? soffit - .83 : soffit;
+            const foot = Math.min(...[-.8,.8].flatMap(a => [-.8,.8].map(b => ground(cx+dx*a+rx*b,cz+dz*a+rz*b)))) - .5;
+            box(geo.concrete, cx, cz, dx, dz, 1.6, 1.6, foot, columnTop);
+            collider(cx, cz, dx, dz, 1.6, 1.6, foot, columnTop);
+            if (capped) {
+              const capWidth = Math.min(5.6, 2 * (h - Math.abs(o)));
+              box(geo.concrete, cx, cz, dx, dz, 1.9, capWidth, columnTop, soffit - .18);
+              for (const side of [-1, 1]) {
+                const offset = side * capWidth * .30;
+                box(geo.ceiling, cx + offset * rx, cz + offset * rz, dx, dz,
+                  1.35, capWidth * .24, soffit - .18, soffit);
+              }
+            }
           }
         }
       }
@@ -1076,7 +1125,7 @@ function buildGradeSeparation(scene, network, options = {}) {
     wall: new THREE.MeshStandardNodeMaterial({ color: 0xb8b3a6, roughness: 0.55, metalness: 0.0, side: THREE.DoubleSide }),
     ceiling: new THREE.MeshStandardNodeMaterial({ color: 0x34322e, roughness: 0.9, metalness: 0.0, side: THREE.DoubleSide }),
     masonry: createMarbleAshlarMaterial(),
-    concrete: new THREE.MeshStandardNodeMaterial({ color: 0x9a958b, roughness: 0.86, metalness: 0.0 }),
+    concrete: new THREE.MeshStandardNodeMaterial({ color: 0x797872, roughness: 0.92, metalness: 0.0 }),
     light: new THREE.MeshBasicNodeMaterial({ color: 0xfff1d6 })
   };
   for (const [key, tris] of Object.entries(geo)) {
@@ -1084,6 +1133,18 @@ function buildGradeSeparation(scene, network, options = {}) {
     const pos = new Float32Array(tris.flat());
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    if (key === 'ceiling') {
+      // Untagged bearings and tunnel ceilings keep their original finish.
+      const coords = new Float32Array(pos.length / 3 * 2);
+      for (const [quadIndex, a, b] of soffitStations) {
+        coords.set([2,a,1,a,1,b,2,a,1,b,2,b], quadIndex * 12);
+        for (let side = 1; side <= 2; side++) {
+          coords.set([3,0,3,0,3,1,3,0,3,1,3,1], (quadIndex + side) * 12);
+        }
+      }
+      g.setAttribute('uv', new THREE.BufferAttribute(coords, 2));
+      window.NYC.finishFreewayCeiling?.(mat.ceiling);
+    }
     g.computeVertexNormals();
     g.computeBoundingSphere();
     const mesh = new THREE.Mesh(g, mat[key]);
@@ -1139,6 +1200,7 @@ function buildGradeSeparation(scene, network, options = {}) {
   const carveAt = () => null;
   const counts = { tunnels: floors.filter((f) => f.kind === 'tunnel').length, bridges: floors.filter((f) => f.kind === 'bridge').length };
   console.info(`[grade] ${counts.tunnels} tunnel bores, ${counts.bridges} bridge decks, ${highwayLanes.length} highway lanes, ${colliders.length} colliders`);
+  streetCells = streetAlways = null; // the kept floorAt/roofAt/carveAt closures share this scope
   return { group, colliders, highwayLanes, floorAt, roofAt, carveAt, terrainCuts };
 }
 

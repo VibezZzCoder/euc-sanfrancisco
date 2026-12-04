@@ -13,8 +13,7 @@ const { THREE, CROSSWALK, createRoadPaintMaterial, blockAt } = window.NYC;
 const WHITE = new THREE.Color(0xe6e2d6);
 const YELLOW = new THREE.Color(0xe8ad22);
 const GREEN = new THREE.Color(0x2a8a4e);
-const STEEL = new THREE.Color(0x8d8f91);
-const TRACK_BED = new THREE.Color(0x4d4a45);
+const STEEL = new THREE.Color(0x606269);
 const SLOT = new THREE.Color(0x141414);
 const GAUGE = 1.435; // standard gauge, between the rails' centres (near enough)
 const HEIGHT = 0.012; // above the asphalt
@@ -50,6 +49,35 @@ function collectPaintPalette(calls) {
     call[10] = id;
   }
   return styles.length ? styles : null;
+}
+
+// Light-only compact vertex layout, built from the finished Float32 arrays BEFORE the mesh, so its bounds and the
+// culling leaf bounds are computed from exactly the values the GPU receives. Per vertex 28 bytes (Float32 normal 12,
+// side 8, distance and style 8) -> 16, the same on both backends (every stride a multiple of 4 bytes, as Metal needs):
+// - normal: normalized Int16 x4 (snorm16x4); xyz the normal (as packLightVertexFormats rounds it), w the style ID
+//   exactly (id/32767 decodes back to id after *32767 and rounding, in the VERTEX stage; never interpolated);
+// - paintU: the along-strip distance, Float32 (unchanged bits: the dashes stay exact);
+// - side: native Float16 x2, rounded to nearest. NOT exact: at most 2^-11 of the value's own size (0.015 mm on a rail
+//   half-width, 0.5 mm on a 1.75 m crosswalk bar). Positions stay Float32, and `side` moves a vertex only through the
+//   screen-space widening (factor 1 near the camera), so near paint is placed exactly as before. A three
+//   Float16BufferAttribute (Uint16 storage) is not used: the pinned WebGPU upload widens non-normalized Uint16 to Uint32.
+// Returns null (keep the raw palette layout) when anything is outside those rules, Float16Array is missing, or
+// `?vformats=0`.
+function compactLightPaint(normal, side, paint, styles) {
+  if (typeof Float16Array === 'undefined' || ['0', 'color'].includes(new URLSearchParams(globalThis.location?.search || '').get('vformats'))) return null;
+  const count = normal.length / 3, n16 = new Int16Array(count * 4), u = new Float32Array(count);
+  for (let v = 0; v < count; v++) {
+    for (let k = 0; k < 3; k++) {
+      const x = normal[v * 3 + k];
+      if (!(x >= -1.0001 && x <= 1.0001)) return null;
+      const q = Math.round(x * 32767); n16[v * 4 + k] = q > 32767 ? 32767 : q < -32767 ? -32767 : q;
+    }
+    const id = paint[v * 2 + 1];
+    if (!Number.isInteger(id) || id < 0 || id >= styles) return null;
+    n16[v * 4 + 3] = id; u[v] = paint[v * 2];
+  }
+  for (let i = 0; i < side.length; i++) if (!(Math.abs(side[i]) < 60000)) return null;
+  return { normal: n16, paintU: u, side: new Float16Array(side) };
 }
 
 // One transparent render item, original vertices and original primitive order. Only its index prefix changes.
@@ -116,6 +144,7 @@ function installOrderedPaintCulling(mesh) {
       previousCount = leaves;
     }
     member.fill(1); neededAtSelect = leaves;
+    mesh.count = 1;
     geometry.setDrawRange(0, count);
     validClip = false;
   }
@@ -181,6 +210,9 @@ function installOrderedPaintCulling(mesh) {
       target.set(source, written); written += source.length; previous[i] = leaf;
     }
     previousCount = selectedCount;
+    // Three skips zero instances before encoding a draw. Keep the object
+    // visible so a later camera can select paint again in onBeforeRender.
+    mesh.count = written ? 1 : 0;
     geometry.setDrawRange(0, written);
     // An empty or pure-truncation selection changes only drawRange; pending bytes remain pending.
     if (written > start) dirtyRange(start, written);
@@ -199,74 +231,7 @@ function installOrderedPaintCulling(mesh) {
 }
 
 // Preserve source-order blending of overlapping SF rail/paint ribbons.
-function buildRoadPaint(scene, network) {
-  // Phone memory: the markings (~1.6 M vertices) used to grow plain JS number arrays and then copy them into Float32
-  // attributes, holding both at once. The pass below only records each strip; the exact vertex/index counts then size
-  // typed arrays that `emit` fills with the same values, in the same order (Float32 rounding happens on write, as in
-  // Float32BufferAttribute's copy).
-  const calls = [];
-  let vertexCount = 0, indexCount = 0;
-  let position, normal, side, paint, colors, index, vp = 0, ip = 0;
-  const T = window.NYC.Terrain;
-  const loaded = T && T.loaded;
-  const n = { x: 0, y: 1, z: 0 };
-
-  // Strip w wide from a to b, with a dash pattern (period, duty cycle) running along it, on the ground (and on the curb
-  // islands' tops, `onIslands`)
-  function strip(ax, az, bx, bz, w, col, period = 1, duty = 1, onIslands = false, lift = 0) {
-    const len = Math.hypot(bx - ax, bz - az);
-    if (len < 0.05) return;
-    const steps = Math.max(1, Math.ceil(len / STEP));
-    calls.push([ax, az, bx, bz, w, col, period, duty, onIslands, lift]);
-    vertexCount += 2 * (steps + 1); indexCount += 6 * steps;
-  }
-  function emit(ax, az, bx, bz, w, col, period, duty, onIslands, lift, styleId) {
-    const len = Math.hypot(bx - ax, bz - az);
-    const sx = ((az - bz) / len) * w * 0.5;
-    const sz = ((bx - ax) / len) * w * 0.5;
-    const steps = Math.max(1, Math.ceil(len / STEP));
-    const i0 = vp;
-    for (let k = 0; k <= steps; k++) {
-      const u = (len * k) / steps;
-      const x = ax + ((bx - ax) * k) / steps;
-      const z = az + ((bz - az) * k) / steps;
-      for (const s of [-1, 1]) {
-        const px = x + sx * s, pz = z + sz * s;
-        const island = onIslands && blockAt(px, pz) ? window.NYC.CURB_H : 0;
-        position[vp * 3] = px; position[vp * 3 + 1] = (loaded ? T.groundAt(px, pz) : 0) + island + HEIGHT + lift; position[vp * 3 + 2] = pz;
-        if (loaded) T.normalAt(px, pz, n);
-        normal[vp * 3] = n.x; normal[vp * 3 + 1] = n.y; normal[vp * 3 + 2] = n.z;
-        side[vp * 2] = sx * s; side[vp * 2 + 1] = sz * s;
-        if (palette) {
-          paint[vp * 2] = u; paint[vp * 2 + 1] = styleId;
-        } else {
-          paint[vp * 3] = u; paint[vp * 3 + 1] = period; paint[vp * 3 + 2] = duty;
-          colors[vp * 3] = col.r; colors[vp * 3 + 1] = col.g; colors[vp * 3 + 2] = col.b;
-        }
-        vp++;
-      }
-      if (k > 0) {
-        const i = i0 + 2 * (k - 1);
-        index[ip++] = i; index[ip++] = i + 1; index[ip++] = i + 3; index[ip++] = i; index[ip++] = i + 3; index[ip++] = i + 2;
-      }
-    }
-  }
-  // How far the roadway reaches either side of the point s along edge e (to the first curb island), like the
-  // crosswalk tracks of traffic.js: [left, right]
-  function curbs(e, s) {
-    const x = e.sx + e.dx * s, z = e.sz + e.dz * s;
-    const reach = (dir) => {
-      for (let r = 0; r < e.half + 8; r += 0.25) if (blockAt(x + e.rx * r * dir, z + e.rz * r * dir)) return r;
-      return e.half;
-    };
-    return [reach(-1), reach(1)];
-  }
-
-  // Edges run between stop lines; s is measured from the start one and o to the right of the centre line
-  const at = (e, s, o) => [e.sx + e.dx * s + e.rx * o, e.sz + e.dz * s + e.rz * o];
-  const along = (e, o, w, col, period, duty) => strip(...at(e, 0.9, o), ...at(e, e.len - 0.9, o), w, col, period, duty);
-  const across = (e, s, o0, o1, w, col, period, duty) => strip(...at(e, s, o0), ...at(e, s, o1), w, col, period, duty);
-
+function createBikewayMatcher() {
   // Bike lanes (GEO.bikeways) by 16 m grid cell, segment by segment, to find the one running along a road
   const BIKE_CELL = 16;
   const bikeGrid = new Map();
@@ -288,7 +253,7 @@ function buildRoadPaint(scene, network) {
   function bikewayAlong(e) {
     const hits = new Map();
     for (const f of [0.25, 0.5, 0.75]) {
-      const [x, z] = at(e, e.len * f, 0);
+      const x = e.sx + e.dx * e.len * f, z = e.sz + e.dz * e.len * f;
       const seen = new Set();
       for (const seg of bikeGrid.get(Math.floor(x / BIKE_CELL) * 100000 + Math.floor(z / BIKE_CELL)) || []) {
         if (seen.has(seg.b)) continue;
@@ -306,6 +271,184 @@ function buildRoadPaint(scene, network) {
     return null;
   }
 
+  return bikewayAlong;
+}
+
+function buildRoadPaint(scene, network, mappedBuilding=null) {
+  // Phone memory: the markings (~1.6 M vertices) used to grow plain JS number arrays and then copy them into Float32
+  // attributes, holding both at once. The pass below only records each strip; the exact vertex/index counts then size
+  // typed arrays that `emit` fills with the same values, in the same order (Float32 rounding happens on write, as in
+  // Float32BufferAttribute's copy).
+  const calls = [];
+  let vertexCount = 0, indexCount = 0;
+  let position, normal, side, paint, colors, index, vp = 0, ip = 0;
+  const T = window.NYC.Terrain;
+  const loaded = T && T.loaded;
+  const n = { x: 0, y: 1, z: 0 };
+
+  // Strip w wide from a to b, with a dash pattern (period, duty cycle) running along it, on the ground (and on the curb
+  // islands' tops, `onIslands`)
+  // `rows` > 1 (fitted crosswalks only) adds vertex rows across the width; 1 is the original pair layout.
+  function strip(ax, az, bx, bz, w, col, period = 1, duty = 1, onIslands = false, lift = 0, rows = 1) {
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.05) return;
+    const steps = Math.max(1, Math.ceil(len / STEP));
+    calls.push(rows === 1 ? [ax, az, bx, bz, w, col, period, duty, onIslands, lift]
+      : [ax, az, bx, bz, w, col, period, duty, onIslands, lift, undefined, rows]);
+    vertexCount += (rows + 1) * (steps + 1); indexCount += 6 * rows * steps;
+  }
+  function emit(ax, az, bx, bz, w, col, period, duty, onIslands, lift, styleId, rows = 1) {
+    const len = Math.hypot(bx - ax, bz - az);
+    const sx = ((az - bz) / len) * w * 0.5;
+    const sz = ((bx - ax) / len) * w * 0.5;
+    const steps = Math.max(1, Math.ceil(len / STEP));
+    const i0 = vp;
+    for (let k = 0; k <= steps; k++) {
+      const u = (len * k) / steps;
+      const x = ax + ((bx - ax) * k) / steps;
+      const z = az + ((bz - az) * k) / steps;
+      for (let r = 0; r <= rows; r++) {
+        const s = rows === 1 ? (r ? 1 : -1) : -1 + (2 * r) / rows;
+        const px = x + sx * s, pz = z + sz * s;
+        const island = onIslands && blockAt(px, pz) ? window.NYC.CURB_H : 0;
+        // fitted rows sit on the drawn terrain triangles (drawnAt), the rest on the bilinear ground as before
+        position[vp * 3] = px; position[vp * 3 + 1] = (loaded ? (rows > 1 ? drawnAt(px, pz) : T.groundAt(px, pz)) : 0) + island + HEIGHT + lift; position[vp * 3 + 2] = pz;
+        if (loaded) T.normalAt(px, pz, n);
+        normal[vp * 3] = n.x; normal[vp * 3 + 1] = n.y; normal[vp * 3 + 2] = n.z;
+        side[vp * 2] = sx * s; side[vp * 2 + 1] = sz * s;
+        if (palette) {
+          paint[vp * 2] = u; paint[vp * 2 + 1] = styleId;
+        } else {
+          paint[vp * 3] = u; paint[vp * 3 + 1] = period; paint[vp * 3 + 2] = duty;
+          colors[vp * 3] = col.r; colors[vp * 3 + 1] = col.g; colors[vp * 3 + 2] = col.b;
+        }
+        vp++;
+      }
+      if (k > 0) for (let r = 0; r < rows; r++) {
+        const i = i0 + (rows + 1) * (k - 1) + r, n = rows + 1; // n = 2 for one row: the original i, i+1, i+3, i+2
+        index[ip++] = i; index[ip++] = i + 1; index[ip++] = i + n + 1; index[ip++] = i; index[ip++] = i + n + 1; index[ip++] = i + n;
+      }
+    }
+  }
+  // How far the roadway reaches either side of the point s along edge e (to the first curb island), like the
+  // crosswalk tracks of traffic.js: [left, right]
+  function curbs(e, s) {
+    const x = e.sx + e.dx * s, z = e.sz + e.dz * s;
+    const reach = (dir) => {
+      for (let r = 0; r < e.half + 8; r += 0.25) if (blockAt(x + e.rx * r * dir, z + e.rz * r * dir)) return r;
+      return e.half;
+    };
+    return [reach(-1), reach(1)];
+  }
+
+  // A crosswalk is a broad strip sampled only along its two long edges (bilinear ground + HEIGHT); its triangles span
+  // ~3 m of road that the terrain draws as its own 2 m triangles. Over a crest the road rises above the paint between
+  // the edges (Lombard at Hyde: bars cut by the asphalt). The extra lift this crossing needs so that its triangles stay
+  // CLEAR above the drawn finest-level terrain triangles everywhere (sampled 6 x 6 per paint triangle); 0 when they
+  // already do, so most crossings are unchanged. Construction only; nothing is kept.
+  const CLEAR = 0.006, MAX_FIT = 0.06, FIT_ROWS_FROM = 0.015, FIT_GIVE_UP = 0.02;
+  function drawnAt(x, z) {
+    const site = T.site;
+    if (site && x >= site.minX && x <= site.maxX && z >= site.minZ && z <= site.maxZ) return T.groundAt(x, z);
+    const fi = (x - T.originX) / T.cell, fj = (z - T.originZ) / T.cell;
+    if (!(fi >= 0 && fj >= 0 && fi <= T.w - 1 && fj <= T.h - 1)) return T.groundAt(x, z);
+    const i = Math.min(T.w - 2, fi | 0), j = Math.min(T.h - 2, fj | 0), tx = fi - i, tz = fj - j, H = T.heights, k = j * T.w + i;
+    // terrain-mesh.js faces (a,b)(a,b+1)(a+1,b) and (a+1,b)(a,b+1)(a+1,b+1): the diagonal runs (a+1,b)-(a,b+1)
+    const y = tx + tz <= 1 ? H[k] + (H[k + 1] - H[k]) * tx + (H[k + T.w] - H[k]) * tz
+      : H[k + T.w + 1] + (H[k + T.w] - H[k + T.w + 1]) * (1 - tx) + (H[k + 1] - H[k + T.w + 1]) * (1 - tz);
+    return Math.max(y, T.waterLevel);
+  }
+  function crossingLift(ax, az, bx, bz, w, rows = 1) {
+    // Full only: the phone world draws its own coarser terrain (no torn bars there) and keeps its paint byte-identical.
+    if (!loaded || !T.heights || window.NYC.worldTier === 'light') return 0;
+    const len = Math.hypot(bx - ax, bz - az), steps = Math.max(1, Math.ceil(len / STEP));
+    const sx = ((az - bz) / len) * w * 0.5, sz = ((bx - ax) / len) * w * 0.5;
+    const v = [];
+    for (let k = 0; k <= steps; k++) {
+      const x = ax + ((bx - ax) * k) / steps, z = az + ((bz - az) * k) / steps;
+      for (let r = 0; r <= rows; r++) {
+        const s = -1 + (2 * r) / rows, px = x + sx * s, pz = z + sz * s;
+        v.push([px, (rows > 1 ? drawnAt(px, pz) : T.groundAt(px, pz)) + HEIGHT, pz]);
+      }
+    }
+    let need = 0;
+    const n = rows + 1;
+    for (let k = 1; k <= steps; k++) for (let row = 0; row < rows; row++) {
+      const i = n * (k - 1) + row;
+      for (const [p, q, r] of [[v[i], v[i + 1], v[i + n + 1]], [v[i], v[i + n + 1], v[i + n]]]) {
+        for (let m = 0; m <= 6; m++) for (let n = 0; n <= 6 - m; n++) {
+          const b = m / 6, c = n / 6, a = 1 - b - c;
+          const x = a * p[0] + b * q[0] + c * r[0], z = a * p[2] + b * q[2] + c * r[2], y = a * p[1] + b * q[1] + c * r[1];
+          need = Math.max(need, drawnAt(x, z) + CLEAR - y);
+        }
+      }
+    }
+    return Math.min(need, MAX_FIT);
+  }
+
+  // Edges run between stop lines; s is measured from the start one and o to the right of the centre line
+  const at = (e, s, o) => [e.sx + e.dx * s + e.rx * o, e.sz + e.dz * s + e.rz * o];
+  const along = (e, o, w, col, period, duty) => strip(...at(e, 0.9, o), ...at(e, e.len - 0.9, o), w, col, period, duty);
+  const across = (e, s, o0, o1, w, col, period, duty) => strip(...at(e, s, o0), ...at(e, s, o1), w, col, period, duty);
+  // A nominal link width can be a fallback on an alley. Require a clear
+  // traffic lane each side of a dividing stripe for its entire length.
+  function dividerRuns(e, mid) {
+    if (e.noDivider || e.half < 3.5) return [];
+    const runs=[], steps = Math.max(1, Math.ceil(e.len / 2));
+    let start=null;
+    for (let i = 0; i <= steps; i++) {
+      const s = 0.9 + (e.len - 1.8) * i / steps;
+      let clear=true;
+      for (const o of [mid - 2.7, mid, mid + 2.7]) {
+        const [x, z] = at(e, s, o);
+        // a site's own painted crossing (window.NYC.paintBreakAt) breaks the divider like a block does
+        if (blockAt(x, z) || mappedBuilding?.(x,z,.1) || window.NYC.paintBreakAt?.(x, z)) { clear=false; break; }
+      }
+      if(clear && start===null) start=s;
+      if(start!==null && (!clear || i===steps)) {
+        const end=clear?s:s-(e.len-1.8)/steps;
+        if(end-start>=4) runs.push([start,end]);
+        start=null;
+      }
+    }
+    return runs;
+  }
+
+  const crossings=new Map();
+  function crossing(e, s) {
+    const width = CROSSWALK - 0.3;
+    // The whole painted rectangle must clear even a skewed curb return.
+    const extents = [-width / 2, 0, width / 2].map(offset => curbs(e, s + offset));
+    const left = Math.min(e.half, ...extents.map(pair => pair[0])) - 0.25;
+    const right = Math.min(e.half, ...extents.map(pair => pair[1])) - 0.25;
+    if(left+right<4)return;
+    const corners=[at(e,s-width/2,-left),at(e,s-width/2,right),at(e,s+width/2,right),at(e,s+width/2,-left)];
+    // Sweeping a disc of half the stripe width includes its entire painted
+    // rectangle. A road network AABB would occlude legitimate skew crossings.
+    if(mappedBuilding)for(let o=-left;o<=right+.25;o+=.25){
+      const [x,z]=at(e,s,Math.min(right,o));if(mappedBuilding(x,z,width/2+.015))return;
+    }
+    const node=s<0?e.from:e.to, prior=crossings.get(node)||[];
+    function separated(a,b) {
+      return [0,1].some(i=>{
+        const dx=a[i+1][0]-a[i][0],dz=a[i+1][1]-a[i][1];
+        const project=p=>p[0]*dz-p[1]*dx, u=a.map(project),v=b.map(project);
+        return Math.max(...u)<=Math.min(...v)||Math.max(...v)<=Math.min(...u);
+      });
+    }
+    if(prior.some(other=>!separated(corners,other)&&!separated(other,corners)))return;
+    prior.push(corners);crossings.set(node,prior);
+    // A crossing that would need more than FIT_ROWS_FROM of lift follows the road with rows every ~0.5 m instead.
+    const [ax,az]=at(e,s,-left),[bx,bz]=at(e,s,right);
+    // Only a crossing the drawn road actually covers somewhere (need > CLEAR) changes; one still short by more than
+    // FIT_GIVE_UP with rows stands on a surface this model does not know (a site's own paving): left as it was.
+    let rows=1,lift=crossingLift(ax,az,bx,bz,width);
+    if(lift<=CLEAR)lift=0;
+    else if(lift>FIT_ROWS_FROM){rows=Math.ceil(width/.5);lift=crossingLift(ax,az,bx,bz,width,rows);if(lift>FIT_GIVE_UP){rows=1;lift=0;}}
+    strip(ax,az,bx,bz,width,WHITE,1.2,.5,false,lift,rows);
+  }
+
+  const bikewayAlong = createBikewayMatcher();
   // The one or two directed edges of each road between a pair of intersections
   let bikeLanes = 0;
   const roads = new Map();
@@ -329,11 +472,9 @@ function buildRoadPaint(scene, network) {
       const q = lanes[k + 1];
       if (q.o - p.o > 4.5) continue;
       const mid = (p.o + q.o) / 2;
-      if (p.dir === q.dir) {
-        along(e, mid, 0.13, WHITE, 12, 0.25);
-      } else {
-        along(e, mid - 0.12, 0.11, YELLOW);
-        along(e, mid + 0.12, 0.11, YELLOW);
+      for(const [start,end] of dividerRuns(e,mid)) {
+        if(p.dir===q.dir) strip(...at(e,start,mid),...at(e,end,mid),.13,WHITE,12,.25);
+        else for(const offset of [-.12,.12]) strip(...at(e,start,mid+offset),...at(e,end,mid+offset),.11,YELLOW);
       }
     }
 
@@ -350,9 +491,25 @@ function buildRoadPaint(scene, network) {
         let c = curb - sign * (bike.b.cls === 4 ? 1.1 : 3.2);
         if ((c - outer) * sign < 2.4) c = curb - sign * 1.1;
         if ((c - outer) * sign < 1.6) continue; // no room beside the traffic
-        along(e, c, 1.6, GREEN);
+        // Highlight the conflict zones approaching and leaving junctions. The
+        // ordinary mid-block bike lane is asphalt with the same white edges.
+        const start = 0.9, end = e.len - 0.9;
+        if (end - start <= 20) along(e, c, 1.6, GREEN);
+        else {
+          strip(...at(e, start, c), ...at(e, start + 10, c), 1.6, GREEN);
+          strip(...at(e, end - 10, c), ...at(e, end, c), 1.6, GREEN);
+        }
         along(e, c - sign * 0.86, 0.12, WHITE);
         along(e, c + sign * 0.86, 0.12, WHITE);
+        if (e.len>45 && /^(04TH|FOURTH) ST$/.test(e.name)) {
+          const point=(u,v)=>at(e,e.len/2+sign*u,c+v);
+          const stroke=(a,b)=>strip(...point(...a),...point(...b),.075,WHITE);
+          for(const hub of [-.63,.67])for(let k=0;k<10;k++){
+            const wheel=i=>[hub+.32*Math.cos(i*Math.PI/5),.32*Math.sin(i*Math.PI/5)];
+            stroke(wheel(k),wheel(k+1));
+          }
+          for(const [a,b] of [[[-.63,0],[-.21,.45]],[[-.21,.45],[.1,-.03]],[[.1,-.03],[-.63,0]],[[.1,-.03],[.47,.43]],[[.47,.43],[.67,0]],[[-.21,.45],[.47,.43]]])stroke(a,b);
+        }
         if (bike.b.buffered && (c - sign * 1.76 - outer) * sign > 1.2) along(e, c - sign * 1.76, 0.12, WHITE);
         bikeLanes++;
       }
@@ -363,35 +520,103 @@ function buildRoadPaint(scene, network) {
     for (const f of back ? [e, back] : [e]) {
       if (!controlled(f.to, f)) continue;
       const left = back ? Math.max(0, f.lanes[0] - 1.8) : -f.half;
-      across(f, f.len - 0.35, left + 0.1, f.half - 0.1, 0.45, WHITE);
+      const [l, r] = curbs(f, f.len - 0.35);
+      const start = Math.max(left, -l) + 0.25, end = Math.min(f.half, r) - 0.25;
+      if (end - start >= 1.8) across(f, f.len - 0.35, start, end, 0.45, WHITE);
     }
 
     // Continental crosswalks curb to curb, between the stop lines and the junctions with signals or stop signs
     if (e.from.signal || e.from.stop) {
-      const [l, r] = curbs(e, -CROSSWALK / 2);
-      across(e, -CROSSWALK / 2, -l, r, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
+      crossing(e, -CROSSWALK / 2);
     }
     if (e.to.signal || e.to.stop) {
-      const [l, r] = curbs(e, e.len + CROSSWALK / 2);
-      across(e, e.len + CROSSWALK / 2, -l, r, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
+      crossing(e, e.len + CROSSWALK / 2);
     }
   }
 
-  // Surface rail (GEO.rail, P3.4): a track bed and two rails along each line, on the street or its rail median
-  for (const r of window.NYC.GEO.rail || []) {
+  // The route data stops at the passenger stop; the rails continue to the
+  // table. Draw the slot on the actual rail geometry, including those last
+  // metres, and never twice where the Hyde and Mason services share track.
+  const cableSegments=[];
+  const slots=[];
+  for(const t of window.NYC.GEO.transit || []) if(t.kind==='cablecar') {
+    for(let i=2;i<t.pts.length;i+=2) {
+      const x=t.pts[i-2], z=t.pts[i-1], dx=t.pts[i]-x,dz=t.pts[i+1]-z;
+      const len=Math.hypot(dx,dz);
+      if (len>.1) cableSegments.push({x,z,dx:dx/len,dz:dz/len,len});
+    }
+  }
+  const tables=window.NYC.cableTables || [];
+  function needsSlot(x,z,dx,dz) {
+    if (tables.some(s=>Math.hypot(s.x-x,s.z-z)<32)) return true;
+    return cableSegments.some(c=>{
+      if(Math.abs(dx*c.dx+dz*c.dz)<.9) return false;
+      const along=Math.max(0,Math.min(c.len,(x-c.x)*c.dx+(z-c.z)*c.dz));
+      return Math.hypot(x-c.x-along*c.dx,z-c.z-along*c.dz)<1;
+    });
+  }
+  // Replace only the mapped terminal throats. Splice points are vertices of
+  // the retained approaches (Hyde west is split on its long straight). The
+  // two cubic arcs meet a single straight lead with matching tangents.
+  const tracks=[];
+  const terminalStubs=new Set(['-1686.5,-2031.9','-1680.3,-2027.3','-1160.1,-1832.5',
+    '-1684.2,-2038.4','-1152.9,-1806.9','-1155.3,-1821.4','-1150.7,-1793.8','-500.4,436.7','-496.8,442.5','-504.3,411.2']);
+  const entries={
+    'Hyde & Beach': [[-1667.1,-2017.5,-1639.1,-1996.8],[-1665.6,-2021.23,-1637.9,-2000.3]],
+    'Taylor & Bay': [[-1157.4,-1812.7,-1146,-1741.6],[-1150.7,-1793.8,-1148.8,-1782.1]],
+    'Powell & Market': [[-504.3,411.2,-511.2,366.4],[-498.9,425.7,-508.3,366]]
+  };
+  for (const track of window.NYC.GEO.rail || []) {
+    const pts=track.pts, start=`${pts[0]},${pts[1]}`;
+    if (!tables.length || track.kind!=='tram') { tracks.push(track); continue; }
+    if (terminalStubs.has(start)) continue;
+    if (start==='-1626.3,-1980.1') {
+      const last=pts.indexOf(-1637.9), x=-1665.6;
+      const z=pts[last+1]+(x-pts[last])*(pts[last+3]-pts[last+1])/(pts[last+2]-pts[last]);
+      entries['Hyde & Beach'][1][1]=z;
+      tracks.push({...track,pts:[...pts.slice(0,last+2),x,z]});
+    } else tracks.push(track);
+  }
+  for (const table of tables) {
+    const ux=Math.sin(table.yaw), uz=Math.cos(table.yaw), toe=8;
+    const x=table.x+toe*ux, z=table.z+toe*uz;
+    tracks.push({kind:'cablecar', pts:[table.x+(table.apron-.08)*ux,table.z+(table.apron-.08)*uz,x,z]});
+    for(const [ax,az,bx,bz] of entries[table.terminal]) {
+      const length=Math.hypot(ax-x,az-z), tangent=Math.hypot(bx-ax,bz-az), arm=length/3;
+      const cx=x+ux*arm, cz=z+uz*arm, ex=ax-(bx-ax)*arm/tangent, ez=az-(bz-az)*arm/tangent;
+      const pts=[],steps=Math.ceil(length/.25);
+      for(let i=0;i<=steps;i++) {
+        const t=i/steps,h=1-t;
+        pts.push(h*h*h*x+3*h*h*t*cx+3*h*t*t*ex+t*t*t*ax,
+          h*h*h*z+3*h*h*t*cz+3*h*t*t*ez+t*t*t*az);
+      }
+      tracks.push({kind:'cablecar',pts});
+    }
+  }
+  for (const r of tracks) {
+    // Both segments of a bend must end at the SAME offset rail joint. Taking
+    // their normals independently leaves the shiny outer rail visibly broken.
+    const normals=[];
+    for (let i=2;i<r.pts.length;i+=2) {
+      const dx=r.pts[i]-r.pts[i-2], dz=r.pts[i+1]-r.pts[i-1], len=Math.hypot(dx,dz)||1;
+      normals.push([-dz/len,dx/len]);
+    }
+    function joint(k) {
+      const a=normals[Math.max(0,k-1)], b=normals[Math.min(k,normals.length-1)];
+      if(a===b) return a;
+      const scale=1/Math.max(.5,1+a[0]*b[0]+a[1]*b[1]);
+      return [(a[0]+b[0])*scale,(a[1]+b[1])*scale];
+    }
     for (let i = 2; i < r.pts.length; i += 2) {
       const [ax, az, bx, bz] = [r.pts[i - 2], r.pts[i - 1], r.pts[i], r.pts[i + 1]];
-      const L = Math.hypot(bx - ax, bz - az) || 1, ox = (az - bz) / L, oz = (bx - ax) / L;
-      strip(ax, az, bx, bz, 2.6, TRACK_BED, 1, 1, true);
-      for (const s of [-GAUGE / 2, GAUGE / 2]) strip(ax + ox * s, az + oz * s, bx + ox * s, bz + oz * s, 0.08, STEEL, 1, 1, true, 0.004);
+      const a=joint(i/2-1), b=joint(i/2);
+      for (const s of [-GAUGE / 2, GAUGE / 2]) strip(ax + a[0] * s, az + a[1] * s, bx + b[0] * s, bz + b[1] * s, 0.12, STEEL, 3, 1, true, 0.004);
+      const normal=normals[i/2-1];
+      if(r.kind==='cablecar' || r.kind!=='light_rail' && needsSlot((ax+bx)/2,(az+bz)/2,normal[1],-normal[0]))
+        slots.push([ax,az,bx,bz]);
     }
   }
-
-  // The cable cars' slot between their rails (GEO.transit cable-car runs, P4.6): a dark line down the track's middle
-  for (const t of window.NYC.GEO.transit || []) {
-    if (t.kind !== 'cablecar') continue;
-    for (let i = 2; i < t.pts.length; i += 2) strip(t.pts[i - 2], t.pts[i - 1], t.pts[i], t.pts[i + 1], 0.05, SLOT, 1, 1, true, 0.006);
-  }
+  for(const [ax,az,bx,bz] of slots) strip(ax,az,bx,bz,.05,SLOT,1,1,true,.006);
 
   const palette = window.NYC.worldTier === 'light' ? collectPaintPalette(calls) : null;
   position = new Float32Array(vertexCount * 3); normal = new Float32Array(vertexCount * 3); side = new Float32Array(vertexCount * 2);
@@ -402,13 +627,17 @@ function buildRoadPaint(scene, network) {
   for (const c of calls) emit(...c);
   calls.length = 0;
   if (vp !== vertexCount || ip !== indexCount) throw new Error('Road paint sizing mismatch');
-  const material = createRoadPaintMaterial(palette);
-  const attributes = { position: [position, 3], normal: [normal, 3], side: [side, 2] };
-  if (palette) attributes.paintStyle = [paint, 2];
+  const compact = palette ? compactLightPaint(normal, side, paint, palette.length) : null;
+  const material = createRoadPaintMaterial(palette, compact !== null);
+  const attributes = compact
+    ? { position: [position, 3], normal: [compact.normal, 4, true], side: [compact.side, 2], paintU: [compact.paintU, 1] }
+    : { position: [position, 3], normal: [normal, 3], side: [side, 2] };
+  if (compact) normal = side = paint = null; // the Float32 originals are not kept
+  else if (palette) attributes.paintStyle = [paint, 2];
   else { attributes.color = [colors, 3]; attributes.paint = [paint, 3]; }
   function makeMesh(data, indices, name) {
     const geometry = new THREE.BufferGeometry();
-    for (const [key, [values, size]] of Object.entries(data)) geometry.setAttribute(key, new THREE.BufferAttribute(values, size));
+    for (const [key, [values, size, normalized = false]] of Object.entries(data)) geometry.setAttribute(key, new THREE.BufferAttribute(values, size, normalized));
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
@@ -433,5 +662,5 @@ function buildRoadPaint(scene, network) {
   return result;
 }
 
-Object.assign(window.NYC, { buildRoadPaint });
+Object.assign(window.NYC, { buildRoadPaint, createBikewayMatcher });
 })();

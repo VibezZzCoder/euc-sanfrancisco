@@ -104,7 +104,13 @@ function createBoroughBuildingMaterial() {
   const night = nightFactorNode();
   const warm = mix(vec3(1.0, 0.66, 0.36), vec3(0.92, 0.86, 0.76), step(0.78, cellHash));
   const dimmer = mix(fract(cellHash.mul(13.7)).mul(0.75).add(0.25), float(0.62), far);
-  const shop = storefront.mul(step(0.35, hash12(vec2(floor(gu), info.w)))).mul(0.8);
+  // The shopfront band is masonry. Only the glazed display, door and transom panes emit.
+  const paneX = boxPulse(gu, .09, .67, fwU).add(boxPulse(gu, .74, .92, fwU));
+  const paneY = smoothstep(.68, .74, y).mul(float(1).sub(smoothstep(2.12, 2.18, y)))
+    .add(smoothstep(2.30, 2.36, y).mul(float(1).sub(smoothstep(2.68, 2.74, y))));
+  const shopGlass = storefront.mul(paneX).mul(paneY).mul(float(1).sub(step(info.y.sub(.45), y)));
+  mat.colorNode = mix(col, cGlass, shopGlass);
+  const shop = shopGlass.mul(lit).mul(dimmer).mul(.8);
   mat.emissiveNode = warm.mul(winMask.mul(lit).mul(dimmer).add(shop)).mul(night.mul(0.95).add(cityUniforms.uInteriorGlow.mul(0.1)));
   return mat;
 }
@@ -175,12 +181,54 @@ function decodeRegionRLE(runs, count) {
   if (offset !== count) throw Error('Incomplete region mask');
   return mask;
 }
-async function loadSFRegion(fetchBin) {
+function bridgeGround(patches,x,z) {
+  for(const p of patches) {
+    const u=(x-p.x0)/p.step,v=(z-p.z0)/p.step;
+    if(u<0||v<0||u>p.nx-1||v>p.nz-1)continue;
+    const i=Math.min(Math.floor(u),p.nx-2),j=Math.min(Math.floor(v),p.nz-2);
+    const a=u-i,b=v-j,k=i+j*p.nx,H=p.h;
+    return a+b<=1?H[k]+(H[k+1]-H[k])*a+(H[k+p.nx]-H[k])*b:
+      H[k+p.nx+1]+(H[k+p.nx]-H[k+p.nx+1])*(1-a)+(H[k+1]-H[k+p.nx+1])*(1-b);
+  }
+  return null;
+}
+async function loadPalaceField(fetchBin){
+  const {header:p,buf,offset}=await fetchBin('data/patches/palace.bin');
+  if(p.format!=='sf-terrain'||p.originX!==-4208||p.originZ!==-1784||p.cell!==2||p.w!==145||p.h!==201||p.missing!==0||buf.byteLength-offset!==2*p.w*p.h)throw Error('Invalid Palace DEM patch');
+  return Float32Array.from(new Uint16Array(buf,offset),q=>p.minH+q*p.scale);
+}
+// Raw seven-int tuples are consumed in manifest order, before either site owner can filter them.
+function decodeBuildingTiles(manifest,files,exclude) {
+  let sourceOrdinal=0;
+  return manifest.buildings.files.map(({url})=>{
+    const {header,buf,offset}=files.get(url),raw=new Int32Array(buf,offset);
+    const firstOrdinal=sourceOrdinal,ordinals=new Uint32Array(raw.length/7);
+    let count=0;
+    for(let k=0;k<raw.length;k+=7,sourceOrdinal++){
+      if(exclude.length){
+        const x=header.originX+raw[k]*.1,z=header.originZ+raw[k+1]*.1;
+        const w=raw[k+4]*.1,d=raw[k+5]*.1,rot=raw[k+6]*.0001,c=Math.cos(rot),s=Math.sin(rot);
+        const corners=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([i,j])=>({x:x+(i*w*c+j*d*s)/2,z:z+(-i*w*s+j*d*c)/2}));
+        const record={sourceOrdinal,x,z,w,d,rot,base:raw[k+2]*.1,height:(raw[k+3]-raw[k+2])*.1,corners};
+        if(exclude.some(predicate=>predicate(record)))continue;
+      }
+      ordinals[count++]=sourceOrdinal;
+    }
+    // Never modify the source buffer. Only a tile that lost a record needs a second tuple array.
+    if(count===ordinals.length)return {header,records:raw,ordinals,firstOrdinal};
+    const records=new Int32Array(count*7),first=sourceOrdinal-raw.length/7;
+    for(let i=0;i<count;i++){const k=(ordinals[i]-first)*7;records.set(raw.subarray(k,k+7),i*7);}
+    return {header:{...header,count},records,firstOrdinal,ordinals:ordinals.subarray(0,count)};
+  });
+}
+async function loadSFRegion(fetchBin, exclude=[]) {
   const response = await (window.NYC.fetchWithRetry || fetch)('data/region/manifest.json');
   if (!response.ok) throw Error(`Region manifest: HTTP ${response.status}`);
   const manifest = await response.json();
   if (manifest.version !== 1) throw Error('Unsupported region manifest');
-  const jobs = [...manifest.city.files, ...manifest.horizon.files, ...manifest.buildings.files, manifest.mask, manifest.trees, manifest.roads];
+  const bridgePatchURLs=['south','marin','flank'].map(end=>`data/patches/golden-gate-${end}.bin`);
+  const jobs = [...manifest.city.files, ...manifest.horizon.files, ...manifest.buildings.files, manifest.mask, manifest.trees, manifest.roads,
+    ...bridgePatchURLs.map(url=>({url}))];
   const files = new Map(); let next = 0;
   await Promise.all(Array.from({ length: 8 }, async () => {
     while (next < jobs.length) { const item = jobs[next++]; files.set(item.url, await fetchBin(item.url)); }
@@ -198,16 +246,66 @@ async function loadSFRegion(fetchBin) {
     return { ...tier, heights, tiles };
   };
   const city = makeGrid(manifest.city), horizon = makeGrid(manifest.horizon);
+  const bridgePatches=bridgePatchURLs.map(url=>{
+    const {header,buf,offset}=files.get(url);
+    const {w,h,cell,originX,originZ,minH,scale}=header;
+    const flank=url.endsWith('-flank.bin');
+    if(!Number.isInteger(w)||!Number.isInteger(h)||w<2||h<2||cell!==(flank?4:2)||
+        ![originX,originZ,minH,scale].every(Number.isFinite)||buf.byteLength-offset!==2*w*h)
+      throw Error(`Invalid Golden Gate elevation: ${url}`);
+    const heights=Float32Array.from(new Uint16Array(buf,offset,w*h),v=>minH+v*scale);
+    // The original full-width graded landings are part of the ride geometry. Use the
+    // existing terrain profile beneath them and feather into measured earth outside.
+    const south=url.endsWith('south.bin');
+    const [ax,az,bx,bz]=south?[-6562.9,-2145.8,-6575.9,-2104.4]:[-6928.4,-4840.2,-6932.1,-4880.0];
+    const dx=bx-ax,dz=bz-az,length2=dx*dx+dz*dz;
+    for(let j=0;j<h;j++)for(let i=0;i<w;i++) {
+      const x=originX+i*cell,z=originZ+j*cell;
+      const t=Math.max(0,Math.min(1,((x-ax)*dx+(z-az)*dz)/length2));
+      const away=Math.max(0,Math.hypot(x-ax-t*dx,z-az-t*dz)-22);
+      const edge=Math.min(cell*Math.min(i,j,w-1-i,h-1-j),away);
+      if(edge>=16)continue;
+      const base=regionFacet(city,x,z),u=edge/16,weight=u*u*(3-2*u);
+      heights[j*w+i]=base+(heights[j*w+i]-base)*weight;
+    }
+    return {x0:originX,z0:originZ,step:cell,nx:w,nz:h,h:heights,rect:true,bridgeSite:true,flank};
+  });
   const m = files.get(manifest.mask.url), mask = decodeRegionRLE(new Uint32Array(m.buf,m.offset),m.header.w*m.header.h);
-  const b = manifest.buildings.files.map(f => { const bin=files.get(f.url);return {header:bin.header,records:new Int32Array(bin.buf,bin.offset)}; });
+  const b = decodeBuildingTiles(manifest,files,exclude);
   const t=files.get(manifest.trees.url),trees=new Float32Array(t.buf,t.offset);
+  for(let k=0;k<trees.length;k+=4) {
+    const y=bridgeGround(bridgePatches,trees[k],trees[k+2]);
+    if(y!==null)trees[k+1]=y;
+  }
   const r=files.get(manifest.roads.url),roads=new Float32Array(r.buf,r.offset);
-  return { manifest, city, horizon, mask, buildings:b, trees, roads };
+  const peakBin=await fetchBin('data/patches/twin-peaks.bin');
+  const {header:p,buf,offset}=peakBin;
+  if(p.format!=='sf-terrain'||p.cell!==2||p.w!==361||p.h!==481||p.originX!==-4416||
+    p.originZ!==3504||p.missing!==0||!Number.isFinite(p.minH)||!(p.scale>0)||
+    buf.byteLength-offset!==2*p.w*p.h)throw Error('Invalid Twin Peaks terrain patch');
+  const twinPeaks={x0:p.originX,z0:p.originZ,nx:p.w,nz:p.h,step:p.cell,rect:true,twinPeaks:true,
+    h:Float32Array.from(new Uint16Array(buf,offset),v=>p.minH+p.scale*v)};
+  const palace=await loadPalaceField(fetchBin);
+  return { manifest, city, horizon, mask, buildings:b, trees, roads, bridgePatches, twinPeaks, palace };
+}
+// Same diagonal as the regional ride sampler. At a coastal drawing edge the adjoining
+// renderer lowers individual wet grid vertices; interpolate those lowered vertices too.
+function regionFacet(grid,x,z,water) {
+  const u=(x-grid.x0)/grid.step,v=(z-grid.z0)/grid.step;
+  const i=Math.floor(u),j=Math.floor(v),a=u-i,b=v-j,k=j*grid.w+i;
+  const height=index=>{const y=grid.heights[index];return y<=water+.05?water-4:y;};
+  const nw=height(k),ne=height(k+1),sw=height(k+grid.w),se=height(k+grid.w+1);
+  return a+b<=1?nw+(ne-nw)*a+(sw-nw)*b:se+(sw-se)*(1-a)+(ne-se)*(1-b);
 }
 function installRegionTerrain(data) {
   const h=data.manifest.horizon;
   window.NYC.FLIGHT_BOUNDS={minX:h.x0,maxX:h.x1,minZ:h.z0,maxZ:h.z1};
   // Fine landmark patches precede these. Core sampling remains authoritative inside its own grid.
+  for(const patch of data.bridgePatches||[]) Terrain.addPatch(patch);
+  if(data.twinPeaks)Terrain.addPatch(data.twinPeaks);
+  for(const g of data.streetElevations??[])Terrain.addPatch({
+    x0:g.x0,z0:g.z0,step:g.step,nx:g.w,nz:g.h,h:g.heights,rect:true,streetElevation:true
+  });
   for (const g of [data.city,data.horizon]) {
     const patch={x0:g.x0,z0:g.z0,step:g.step,nx:g.w,nz:g.h,h:g.heights,rect:true};
     if(g===data.city)Terrain.installCoreTransition?.(patch);
@@ -247,7 +345,34 @@ function computeRegionVertexNormals(geo) {
   }
   normal.needsUpdate=true;
 }
-function buildSFRegion(scene, { paintIntervals = null } = {}) {
+function applyStreetTreeEdits(data,sites){
+    if(!data.streetTreeEdits)return;
+    // Compact once, before any near/far instance or solid has taken its tree position.
+    const {buf,offset,header}=data.streetTreeEdits,trees=data.trees;
+    if(header.format!=='sf-street-tree-edits'||header.version!==1||header.sourceCount!==trees.length/4)
+      throw Error('Street-tree corrections do not match the regional inventory');
+    const edits=new Int32Array(buf,offset),counts=data.manifest.trees.counts;
+    const inventory=counts.inventory,forestEnd=inventory+counts.forest;
+    let j=0,out=0;
+    for(let i=0;i<trees.length/4;i++){
+      const k=i*4;
+      if(j<edits.length && edits[j]===i){
+        const x=edits[j+1],z=edits[j+2];j+=3;
+        if(x===0x7fffffff){counts[i<inventory?'inventory':i<forestEnd?'forest':'park']--;continue;}
+        trees[k]=x/100;trees[k+2]=z/100;trees[k+1]=window.NYC.Terrain.groundAt(trees[k],trees[k+2]);
+      }
+      if(sites?.hasSites&&sites.owns(trees[k],trees[k+2])){
+        counts[i<inventory?'inventory':i<forestEnd?'forest':'park']--;continue;
+      }
+      if(out!==k)trees.copyWithin(out,k,k+4);
+      out+=4;
+    }
+    if(j!==edits.length)throw Error('Unmatched street-tree correction');
+    data.trees=trees.subarray(0,out);
+    delete data.streetTreeEdits;
+  }
+
+function buildSFRegion(scene, { paintIntervals = null, peakSite = null, parkGround = null, parkPaintVisibility = null } = {}) {
   const ride = window.NYC.RideGeometry;
   const data=window.NYC.DATA.fullRegion;
   if(!data || !(window.NYC.regionEnabled ?? (new URLSearchParams(location.search).get('region')!=='0')))return { update(){}, disposeTerrainCache(){}, stats:()=>({}) };
@@ -258,8 +383,9 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
   const groundMat=new THREE.MeshStandardNodeMaterial({roughness:0.97});
   const uv=vec2(positionWorld.x.sub(M.originX).div(M.w*4),positionWorld.z.sub(M.originZ).div(M.h*4));
   const kind=texture(maskTexture,clamp(uv,0,1)).r.mul(255).round();
-  const colors=[0x777366,0x454950,0x6b8053,0xb9ad83,0x77746c,0x3e593f,0x768267,0x7b7972,0x536b70].map(v=>new THREE.Color(v));
-  const maskColor=k=>{let c=vec3(colors[0].r,colors[0].g,colors[0].b);for(let i=1;i<colors.length;i++)c=select(k.equal(float(i)),vec3(colors[i].r,colors[i].g,colors[i].b),c);return c;};
+  const colors=[data.streets?0x686b69:0x777366,data.streets?0x33363a:0x454950,0x676f55,0xb9ad83,0x77746c,0x3e593f,0x768267,0x7b7972,0x536b70].map(v=>new THREE.Color(v));
+  const lawn = window.NYC.parkLawnAlbedo();
+  const maskColor=k=>{let c=vec3(colors[0].r,colors[0].g,colors[0].b);for(let i=1;i<colors.length;i++)c=select(k.equal(float(i)),i === 2 ? lawn : vec3(colors[i].r,colors[i].g,colors[i].b),c);return c;};
   // Visual only: the 4 m class raster's nearest cells drew 4 m stair-steps along roads/lawns. Contour-filter the four
   // nearest classes instead: same-class bilinear coverage s, sharpened as w*s^e (e from the screen footprint), so edges
   // follow the bilinear iso-line ~1-2 px wide when close and soften where cells shrink below a pixel. Branch-free;
@@ -279,15 +405,60 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
   const gSum=g00.add(g10).add(g01).add(g11).add(1e-12).toVar();
   const col=maskColor(k00).mul(g00).add(maskColor(k10).mul(g10)).add(maskColor(k01).mul(g01)).add(maskColor(k11).mul(g11)).div(gSum);
   const asphalt=same(k00,float(1)).mul(g00).add(same(k10,float(1)).mul(g10)).add(same(k01,float(1)).mul(g01)).add(same(k11,float(1)).mul(g11)).div(gSum);
-  const grain=sin(positionWorld.x.mul(0.17)).mul(sin(positionWorld.z.mul(0.21))).mul(0.035).add(0.97);
-  groundMat.colorNode=col.mul(grain);
-  groundMat.emissiveNode=vec3(1,0.63,0.3).mul(asphalt).mul(nightFactorNode()).mul(0.025);
+  // Keep the subdued low-light treatment on forest and cemetery, outside the park class.
+  const parkShare=same(k00,float(2)).mul(g00).add(same(k10,float(2)).mul(g10)).add(same(k01,float(2)).mul(g01)).add(same(k11,float(2)).mul(g11)).div(gSum);
+  const grain=sin(positionWorld.x.mul(.17)).mul(sin(positionWorld.z.mul(.21))).mul(.035).add(.97);
+  // Unbuilt steep ground of the urban class (the bluffs above Marine Drive, hill flanks: no park
+  // record) is coastal scrub, not lot grey: the lawn lifted to a muted dry olive (photo 137), from a slope of about
+  // 27% (none) to 40% (all); after dark exactly the park lawn's night tone. Rock stays the bake's rock
+  // class (over 100%, 45°: geo-region.mjs).
+  const urbanShare=same(k00,float(0)).mul(g00).add(same(k10,float(0)).mul(g10)).add(same(k01,float(0)).mul(g01)).add(same(k11,float(0)).mul(g11)).div(gSum);
+  const scrubShare=urbanShare.mul(smoothstep(.93,.965,normalWorld.y).oneMinus());
+  const lawnShare=parkShare.add(scrubShare);
+  // Open ground (city-openground): park lawn and scrub on hilltops and steep grass turn to dry hill grass.
+  // Woods outside the park packages (Buena Vista, Sutro, the Presidio's edges): a floor of duff and ivy in ~25 m
+  // patches instead of one flat teal; by day only (the night keeps the forest's subdued tone below).
+  const forestShare=same(k00,float(5)).mul(g00).add(same(k10,float(5)).mul(g10)).add(same(k01,float(5)).mul(g01)).add(same(k11,float(5)).mul(g11)).div(gSum);
+  const forestFloor=mix(vec3(.068,.058,.034),vec3(.040,.080,.036),smoothstep(.18,.55,valueNoise(positionWorld.xz.mul(.04))));
+  const lawnAndScrub=mix(mix(col,lawn.mul(mix(vec3(2.4,1.35,2.3),vec3(1,1,1),nightFactorNode())),scrubShare),
+    forestFloor,forestShare.mul(nightFactorNode().oneMinus()));
+  // (geometry fixtures that build window.NYC without lighting omit the open-ground tone; the game always has it)
+  const {openGroundAlbedo,openGroundWildness}=window.NYC;
+  // park class: dry inside the listed wild open spaces only (mown parks, golf, lawns stay green); steep unbuilt land
+  // ("scrub" above) is dry wherever it is
+  const wild=openGroundWildness?.();
+  const ground=wild?openGroundAlbedo(lawnAndScrub,parkShare.mul(wild).add(scrubShare)):lawnAndScrub;
+  const tint=ground.g.sub(ground.r).max(0).mul(30).clamp(0,1).mul(nightFactorNode()).mul(lawnShare.oneMinus());
+  const regionalGround=mix(ground,vec3(.039,.054,.054),tint).mul(mix(grain,float(1),lawnShare));
+  groundMat.colorNode=parkGround ? parkGround(regionalGround,select(kind.equal(2).or(kind.equal(5)),float(1),float(0))) : regionalGround;
+  window.NYC.streetSkyResponse(groundMat,asphalt.mul(.65));
+  // No self-lit night term on the asphalt class: the downtown roads lost theirs in playtest round 1 (it read as a
+  // lighter, bluish road beside the matte downtown and outer streets at night).
+
   const farMat=new THREE.MeshStandardNodeMaterial({vertexColors:true,roughness:1});
+  // Clip only earth inside the closed Waldo portal. Keep the hillside above
+  // the roof and beside the walls, including where the horizon grid takes over.
+  const bore=window.NYC.waldoBore;
+  const boreMaterials=new Map();
+  function terrainMaterial(base,t){
+    if(!bore||t.x>bore.x+bore.halfWidth||t.x+t.size<bore.x-bore.halfWidth||
+        t.z>bore.z1||t.z+t.size<bore.z0)return base;
+    if(!boreMaterials.has(base)){
+      const mat=base.clone(),{x,y,z}=positionWorld;
+      const belowRoof=y.lessThan(float(bore.floor+bore.roof)
+        .add(max(float(bore.gradeStart).sub(z),0).mul(bore.grade)));
+      mat.maskNode=x.sub(bore.x).abs().lessThanEqual(bore.halfWidth)
+        .and(z.greaterThanEqual(bore.z0)).and(z.lessThanEqual(bore.z1)).and(belowRoof).not();
+      boreMaterials.set(base,mat);
+    }
+    return boreMaterials.get(base);
+  }
   const core={x0:Terrain.originX,z0:Terrain.originZ,x1:Terrain.originX+(Terrain.w-1)*Terrain.cell,z1:Terrain.originZ+(Terrain.h-1)*Terrain.cell};
   const innerCore=core;
+  const updateShelf=data.drawPresidioShelf?.(group,groundMat);
   const transitions=Terrain.coreTransition?.patches||[];
   const finePatches=(Terrain.patches||[]).filter(p=>p.rect&&p.step<C.step&&!p.coreTransition).map(p=>({
-    x0:p.x0,z0:p.z0,x1:p.x0+(p.nx-1)*p.step,z1:p.z0+(p.nz-1)*p.step
+    x0:p.x0,z0:p.z0,x1:p.x0+(p.nx-1)*p.step,z1:p.z0+(p.nz-1)*p.step,presidio:!!p.presidio,skirtless:true
   }));
   const transitionCuts=[core,...finePatches];
   const cutRects=[...transitionCuts,...transitions.map(p=>({x0:p.x0,z0:p.z0,x1:p.x0+(p.nx-1)*p.step,z1:p.z0+(p.nz-1)*p.step}))];
@@ -306,7 +477,7 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
       positionCount=0,indexCount=0,maxIndex=0;
     const endX=t.x+Math.min(n*stride,t.w-1)*g.step,endZ=t.z+Math.min(nz*stride,t.h-1)*g.step;
     // A cut disjoint from the entire grid cannot affect any of its triangles or clipped pieces.
-    const tileCuts=far?[]:(transition?transitionCuts:cutRects).filter(r=>endX>r.x0&&t.x<r.x1&&endZ>r.z0&&t.z<r.z1);
+    const tileCuts=far||g.bridgeSite||transition==='street'?[]:(transition?transitionCuts:cutRects).filter(r=>endX>r.x0&&t.x<r.x1&&endZ>r.z0&&t.z<r.z1);
     const color=far?new Float32Array(pos.length):null;
     const reservePositions=count=>{
       if(count<=pos.length)return;
@@ -324,6 +495,7 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
       let y=sample(g,x,z);const insideCity=inRect(x,z,C);
       if(far&&insideCity)y=sample(C,x,z)-0.2;
       const wet=y<=water+0.05;if(wet)y=water-4;
+      if(g.bridgeSite&&(x===g.x0||z===g.z0||x===g.x1||z===g.z1)) y=regionFacet(C,x,z,water);
       const k=j*row+i;ys[k]=wet;hide[k]=far?insideCity:inRect(x,z,innerCore);
       pos[positionCount++]=x;pos[positionCount++]=y;pos[positionCount++]=z;
       if(far){shade.copy(green).lerp(rock,Math.min(1,Math.max(0,y-200)/600));color[k*3]=shade.r;color[k*3+1]=shade.g;color[k*3+2]=shade.b;}
@@ -375,14 +547,22 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
       if((ys[k]&&ys[a]&&ys[b]&&ys[c])||(hide[k]&&hide[a]&&hide[b]&&hide[c]))continue;
       triangle(k,b,a);triangle(a,b,c);
     }
-    // Skirts hide the cracks between neighboring levels of detail.
+    // Skirts hide the cracks between neighboring levels of detail. Not inside a fine patch: the patch draws the
+    // ground there and the clipped tops leave nothing to hide, so a skirt would only stand up through the finer
+    // surface (Twin Peaks: a dark wedge across the boulevard). A segment on the patch's own border stays.
+    const skirtCuts=tileCuts.filter(r=>r.skirtless);
+    const insidePatch=(p,q)=>{
+      const mx=(pos[p*3]+pos[q*3])/2,mz=(pos[p*3+2]+pos[q*3+2])/2;
+      for(const r of skirtCuts)if(mx>r.x0&&mx<r.x1&&mz>r.z0&&mz<r.z1&&inRect(pos[p*3],pos[p*3+2],r)&&inRect(pos[q*3],pos[q*3+2],r))return true;
+      return false;
+    };
     for(const edge of transition?[]:[Array.from({length:row},(_,i)=>i),Array.from({length:row},(_,i)=>nz*row+i),Array.from({length:nz+1},(_,i)=>i*row),Array.from({length:nz+1},(_,i)=>i*row+n)]){
       const base=positionCount/3;reservePositions(positionCount+edge.length*3);
       for(const k of edge){
         const offset=positionCount;pos[positionCount++]=pos[k*3];pos[positionCount++]=pos[k*3+1]-Math.max(3,g.step*stride/2);pos[positionCount++]=pos[k*3+2];
         if(far){color[offset]=color[k*3];color[offset+1]=color[k*3+1];color[offset+2]=color[k*3+2];}
       }
-      for(let i=0;i<edge.length-1;i++){indices(edge[i],base+i,edge[i+1]);indices(edge[i+1],base+i,base+i+1);}
+      for(let i=0;i<edge.length-1;i++){if(skirtCuts.length&&insidePatch(edge[i],edge[i+1]))continue;indices(edge[i],base+i,edge[i+1]);indices(edge[i+1],base+i,base+i+1);}
     }
     const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos.subarray(0,positionCount),3));
     // Match Three's arrayNeedsUint32 (65535 itself also selects Uint32); keep exact-sized owned outputs.
@@ -397,8 +577,9 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
     const bounds={x0:t.x,z0:t.z,x1:t.x+t.size,z1:t.z+t.size},exclude=far?C:innerCore;
     if(inRect(bounds.x0,bounds.z0,exclude)&&inRect(bounds.x1,bounds.z1,exclude))continue;
     const o=Terrain.coreTransition?.outer;
-    const seam=!far&&o&&bounds.x1>=o.x0&&bounds.x0<=o.x1&&bounds.z1>=o.z0&&bounds.z0<=o.z1;
-    const stride=far||seam?1:4,mesh=new THREE.Mesh(geometry(g,t,stride,far),far?farMat:groundMat);
+    const borders=r=>bounds.x1>=r.x0&&bounds.x0<=r.x1&&bounds.z1>=r.z0&&bounds.z0<=r.z1;
+    const seam=!far&&((o&&borders(o))||finePatches.some(p=>!p.presidio&&borders(p)));
+    const stride=far||seam?1:4,mesh=new THREE.Mesh(geometry(g,t,stride,far),terrainMaterial(far?farMat:groundMat,t));
     mesh.name=far?'SFHorizonTerrain':'SFRegionTerrain';mesh.receiveShadow=!far;mesh.castShadow=false;group.add(mesh);terrain.push({g,t,far,seam,stride,mesh,geometries:new Map([[stride,mesh.geometry]])});
   }
   // No skirts or overlapping support lids: the collar itself is the authoritative fine surface. It has one
@@ -406,43 +587,172 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
   // grid so their outer join cannot reopen when the camera selects a 16/32 m regional LOD.
   for(const p of transitions){
     const g={x0:p.x0,z0:p.z0,w:p.nx,h:p.nz,step:p.step,heights:p.h};
-    const mesh=new THREE.Mesh(geometry(g,{x:p.x0,z:p.z0,w:p.nx,h:p.nz},1,false,true),groundMat);
+    const strip=geometry(g,{x:p.x0,z:p.z0,w:p.nx,h:p.nz},1,false,true);
+    // A fully clipped collar has no surface to draw or upload.
+    if (!strip.index.count) { strip.dispose(); continue; }
+    const mesh=new THREE.Mesh(strip,groundMat);
     mesh.name='SFRegionTerrainTransition';mesh.receiveShadow=true;mesh.castShadow=false;group.add(mesh);
+  }
+  for(const g of data.streetElevations??[]){
+    const mesh=new THREE.Mesh(geometry(g,{x:g.x0,z:g.z0,w:g.w,h:g.h},1,false,'street'),groundMat);
+    mesh.name='SFStreetSurveyTerrain';mesh.receiveShadow=true;group.add(mesh);
+  }
+  let headland=groundMat;
+  if(data.bridgePatches?.length) {
+      // Photo 013: grass between chaparral masses, with exposed grey rock on steep faces.
+      // Fade into the regional land cover around all edges rather than painting a rectangle.
+      const x=positionWorld.x,z=positionWorld.z;
+      // The terrace sees both sides of the patch join. Shade the surrounding regional
+      // tiles with the same field, fading at the headland's limits, not the DEM boundary.
+      const edge=min(min(x.add(8100),float(-6360).sub(x)),min(z.add(5450),float(-4070).sub(z)));
+      const exposure=valueNoise(positionWorld.xz.mul(.036)).mul(.7)
+        .add(valueNoise(positionWorld.xz.mul(.099)).mul(.3)).toVar();
+      const grass=mix(srgb(.37,.39,.21),srgb(.67,.58,.38),smoothstep(.28,.68,exposure));
+      const stone=smoothstep(.32,.72,float(1).sub(normalWorld.y).add(exposure.mul(.27)));
+      const cover=mix(grass,srgb(.49,.46,.40),stone);
+      headland=new THREE.MeshStandardNodeMaterial({roughness:.98});
+      headland.colorNode=mix(groundMat.colorNode,cover,smoothstep(0,125,edge).mul(smoothstep(1,7,positionWorld.y)));
+      for(const {mesh,t,far} of terrain)
+        if(!far&&t.x+t.size>=-8100&&t.x<=-6360&&t.z+t.size>=-5450&&t.z<=-4070)mesh.material=headland;
+  }
+  const bridgeTerrainViews=[];
+  for(const p of data.bridgePatches||[]) {
+    const g={x0:p.x0,z0:p.z0,x1:p.x0+(p.nx-1)*p.step,z1:p.z0+(p.nz-1)*p.step,
+      w:p.nx,h:p.nz,step:p.step,heights:p.h,bridgeSite:true};
+    const siteMaterial=p.z0<-4070?headland:groundMat;
+    const chunks=[];
+    for(let z=0;z<p.nz-1;z+=64)for(let x=0;x<p.nx-1;x+=64) {
+      const t={x:p.x0+x*p.step,z:p.z0+z*p.step,w:Math.min(65,p.nx-x),h:Math.min(65,p.nz-z)};
+      const patchGeometry=geometry(g,t,1,false,true);
+      // Fully submerged patch chunks have vertices but no dry triangles.
+      if(!patchGeometry.index.count){patchGeometry.dispose();continue;}
+      const mesh=new THREE.Mesh(patchGeometry,siteMaterial);
+      mesh.name='Golden Gate fine terrain';
+      mesh.receiveShadow=true;
+      group.add(mesh);
+      chunks.push(mesh);
+    }
+    if(!chunks.length)continue;
+    const coarse=geometry(g,{x:g.x0,z:g.z0,w:g.w,h:g.h},4,false,true);
+    coarse.computeBoundingBox();
+    const distant=new THREE.Mesh(coarse,siteMaterial);
+    distant.name='Distant Golden Gate terrain';distant.receiveShadow=true;
+    distant.visible=false;group.add(distant);
+    bridgeTerrainViews.push({chunks,distant});
   }
   // Dashed centre paint follows measured centreline geometry. Marking style is an estimate at this tier.
   const roadCells=new Map(),paintMat=new THREE.MeshBasicNodeMaterial({color:0xc6b67d,alphaTest:.5});
   paintMat.opacityNode=step(.45,fract(texUV().x)).mul(select(kind.equal(float(1)),float(1),float(0)));
+  if(parkPaintVisibility)paintMat.opacityNode=paintMat.opacityNode.mul(parkPaintVisibility);
+  const sites=data.streets?.registry;
+  sites?.seal();
+  const streetDrawing=data.streets && data.buildStreetDrawing(window.NYC,group,data.streets);
+  const coverage=data.streetPaint && new Uint8Array(data.streetPaint.buf,data.streetPaint.offset);
+  if(coverage && (data.streetPaint.header.format!=='sf-street-paint-coverage' ||
+    coverage.length!==Math.ceil(data.streetPaint.header.pieces/8)))throw Error('Invalid regional paint coverage');
+  if(streetDrawing)paintMat.opacityNode=paintMat.opacityNode.mul(streetDrawing.legacyVisibility);
+  const footwayPaint=new Set(data.streetPaint?.header.footwayPieces);
+  let piece=0;
+  const legacyGround=(x,z)=>sample(C,x,z);
+  const paintHeight=sites?.hasGround||sites?.hasSites?(x,z)=>sites.groundHeight(x,z,legacyGround):legacyGround;
   for(let k=0;k<data.roads.length;k+=4){
     const ax=data.roads[k],az=data.roads[k+1],bx=data.roads[k+2],bz=data.roads[k+3],length=Math.hypot(bx-ax,bz-az);
     if(length<.1)continue;
-    const dx=(bx-ax)/length,dz=(bz-az)/length,n=Math.ceil(length/16);
-    for(let i=0;i<n;i++){
+    const fine=(data.bridgePatches||[]).some(p=>Math.max(ax,bx)+1>=p.x0&&Math.min(ax,bx)-1<=p.x0+(p.nx-1)*p.step&&
+      Math.max(az,bz)+1>=p.z0&&Math.min(az,bz)-1<=p.z0+(p.nz-1)*p.step);
+    const dx=(bx-ax)/length,dz=(bz-az)/length,n=Math.ceil(length/16),nearPeak=peakSite?.nearChord(ax,az,bx,bz);
+    for(let i=0;i<n;i++,piece++){
+      if(footwayPaint.has(piece))continue;
+      const replaced=!!(coverage?.[piece>>3] & (1<<(piece&7)));
       // Authored former-street pavement suppresses only its dashed paint. Source
       // linework, ground, vehicle routes and UV distance elsewhere stay unchanged.
-      const intervals=paintIntervals?paintIntervals(ax,az,dx,dz,i*length/n,(i+1)*length/n):[[i*length/n,(i+1)*length/n]];
-      for(const [a,b]of intervals){
-      const x=ax+dx*(a+b)/2,z=az+dz*(a+b)/2;
-      if(inRect(x,z,{x0:core.x0-32,z0:core.z0-32,x1:core.x1+32,z1:core.z1+32})||sample(C,x,z)<=water+.05)continue;
-      const key=Math.floor(x/1200)+','+Math.floor(z/1200);
-      if(!roadCells.has(key))roadCells.set(key,{pos:[],uv:[]});const cell=roadCells.get(key);
-      for(const [distance,side]of[[a,-1],[a,1],[b,-1],[a,1],[b,1],[b,-1]]){
-        const px=ax+dx*distance-dz*.12*side,pz=az+dz*distance+dx*.12*side;
-        cell.pos.push(px,sample(C,px,pz)+.08,pz);cell.uv.push(distance/8,(side+1)/2);
+      // The fine bridge DEM uses one sampling lattice per source chord.
+      // Only split that lattice where legacy paint ownership actually changes.
+      const start=i*length/n;
+      if(fine)while(i+1<n&&!footwayPaint.has(piece+1)){
+        const next=piece+1;
+        if(!!(coverage?.[next>>3] & (1<<(next&7)))!==replaced)break;
+        i++;piece++;
       }
+      const stop=(i+1)*length/n;
+      const intervals=paintIntervals?paintIntervals(ax,az,dx,dz,start,stop):[[start,stop]];
+      const remaining=nearPeak?intervals.flatMap(([a,b])=>peakSite.paint(ax,az,dx,dz,a,b)):intervals;
+      for(const [lo,hi]of remaining){
+        const count=fine?Math.ceil(length/.20):1;
+        const first=fine?Math.max(0,Math.floor(lo*count/length)):0;
+        const last=fine?Math.min(count,Math.ceil(hi*count/length)):1;
+        for(let j=first;j<last;j++){
+          const a=Math.max(lo,j*length/count),b=Math.min(hi,(j+1)*length/count);
+          if(b<=a)continue;
+          const x=ax+dx*(a+b)/2,z=az+dz*(a+b)/2;
+          if(inRect(x,z,{x0:core.x0-32,z0:core.z0-32,x1:core.x1+32,z1:core.z1+32})||sample(C,x,z)<=water+.05)continue;
+          const key=Math.floor(x/1200)+','+Math.floor(z/1200);
+          if(!roadCells.has(key))roadCells.set(key,{pos:[],uv:[]});const cell=roadCells.get(key);
+          const radius=(b-a)/2+.12;
+          const paintLift=fine&&bridgeGround(data.bridgePatches,x,z)!==null ? .018 : .08;
+          const paint=sites?.hasSites&&sites.near([x-radius,z-radius,x+radius,z+radius])?[]:null;
+          for(const [distance,side]of[[a,-1],[a,1],[b,-1],[a,1],[b,1],[b,-1]]){
+            const px=ax+dx*distance-dz*.12*side,pz=az+dz*distance+dx*.12*side;
+            const bridgeY=fine?bridgeGround(data.bridgePatches,px,pz):null;
+            const y=bridgeY===null?paintHeight(px,pz)+.08:bridgeY+.018,u=distance/8,v=replaced?-1:(side+1)/2;
+            if(paint)paint.push([px,y,pz,u,v]);
+            else {cell.pos.push(px,y,pz);cell.uv.push(u,v);}
+          }
+          if(paint)for(const tri of [paint.slice(0,3),paint.slice(3)]){
+            for(const poly of data.streets.clipSitePaint(tri,paintLift)){
+              for(let j=1;j+1<poly.length;j++)for(const [px,y,pz,u,v] of [poly[0],poly[j],poly[j+1]]){
+                cell.pos.push(px,y,pz);cell.uv.push(u,v);
+              }
+            }
+          }
+        }
       }
     }
   }
   const roadMeshes=[];
-  for(const [key,cell]of roadCells){const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(cell.pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(cell.uv,2));geo.computeBoundingSphere();geo.userData.sfStaticGeometry=true;const mesh=new THREE.Mesh(geo,paintMat);mesh.name='SFRegionRoadPaint:'+key;group.add(mesh);roadMeshes.push(mesh);}
+  if(coverage && piece!==data.streetPaint.header.pieces)throw Error('Stale regional paint coverage');
+  delete data.streetPaint;
+  for(const [key,cell]of roadCells){
+    // Every triangle in this cell may have been clipped by a visitor site.
+    if(!cell.pos.length)continue;
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(cell.pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(cell.uv,2));geo.computeBoundingSphere();geo.userData.sfStaticGeometry=true;const mesh=new THREE.Mesh(geo,paintMat);mesh.name='SFRegionRoadPaint:'+key;group.add(mesh);roadMeshes.push(mesh);}
   roadCells.clear();
   const buildings=[],palette=[[0.82,0.78,0.67],[0.7,0.73,0.72],[0.74,0.64,0.52],[0.65,0.72,0.65],[0.8,0.8,0.78]];
-  for(const file of data.buildings){const h=file.header,q=file.records;for(let k=0;k<q.length;k+=7){const base=q[k+2]*0.1;buildings.push({x:h.originX+q[k]*0.1,z:h.originZ+q[k+1]*0.1,y:base-1,h:Math.max(1,(q[k+3]-q[k+2])*0.1+1),w:q[k+4]*0.1,d:q[k+5]*0.1,rot:q[k+6]*0.0001,seed:(k/7+1)*0.137,tint:palette[(k/7)%palette.length],style:0});}}
+  for(const file of data.buildings){
+    const h=file.header,q=file.records;
+    for(let k=0;k<q.length;k+=7){
+      const sourceOrdinal=file.ordinals?.[k/7];
+      const local=sourceOrdinal===undefined?k/7:sourceOrdinal-file.firstOrdinal;
+      const base=q[k+2]*.1;
+      buildings.push({sourceOrdinal,x:h.originX+q[k]*.1,z:h.originZ+q[k+1]*.1,y:base-1,
+        h:Math.max(1,(q[k+3]-q[k+2])*.1+1),w:q[k+4]*.1,d:q[k+5]*.1,rot:q[k+6]*.0001,
+        seed:(local+1)*.137,tint:palette[local%palette.length],style:0});
+    }
+  }
+  for(const b of buildings) {
+    const y=bridgeGround(data.bridgePatches||[],b.x,b.z);
+    if(y===null)continue;
+    // Preserve survey roof elevation; seat the mass beneath its lowest footprint corner.
+    let base=y;
+    const c=Math.cos(b.rot),s=Math.sin(b.rot);
+    for(const u of [-b.w/2,b.w/2])for(const v of [-b.d/2,b.d/2])
+      base=Math.min(base,bridgeGround(data.bridgePatches,b.x+u*c+v*s,b.z-u*s+v*c)??y);
+    const roof=b.y+b.h;b.y=Math.min(roof-1,base-.02);b.h=roof-b.y;
+  }
+  if(data.streets){
+    const walks=new Set(data.streets.graph.walkBuildings);
+    for(const b of buildings)if(walks.has(b.sourceOrdinal))data.streets.registerWalkFace(b);
+  }
   const buildingCount=buildings.length;
-  for (const b of buildings) ride?.addRegionalBox({ x: b.x, y: b.y + b.h / 2, z: b.z },
-    { x: b.w / 2, y: b.h / 2, z: b.d / 2 }, b.rot, { support: false });
-  const buildingMeshes=buildBuildingChunks(buildings,createBoroughBuildingMaterial(),1200,'SFRegionBuildings');
+  for(const b of buildings){
+    const bottom=data.houses?.wallBottom(b) ?? b.y,top=b.y+b.h;
+    if(!data.houses?.registerOutline(ride,b,bottom))ride?.addRegionalBox({x:b.x,y:(bottom+top)/2,z:b.z},
+      {x:b.w/2,y:(top-bottom)/2,z:b.d/2},b.rot,{support:false});
+  }
+  const houseField=data.houses?.build(buildings,data.houses,group,BOX_GEO);
+  const buildingMeshes=houseField?.chunks || buildBuildingChunks(buildings,createBoroughBuildingMaterial(),1200,'SFRegionBuildings');
   buildings.length=0;
-  for(const mesh of buildingMeshes)group.add(mesh);
+  if(!houseField)for(const mesh of buildingMeshes)group.add(mesh);
   const treeGroups=new Map();for(let k=0;k<data.trees.length;k+=4){const x=data.trees[k],z=data.trees[k+2],key=Math.floor(x/1200)+','+Math.floor(z/1200);if(!treeGroups.has(key))treeGroups.set(key,[]);treeGroups.get(key).push(k);}
   const matrix=new THREE.Matrix4(),quat=new THREE.Quaternion(),scale=new THREE.Vector3(),position=new THREE.Vector3();
   const regionTrees=buildRegionalTrees(data,M,group);group.userData.treePool=regionTrees.stats;
@@ -535,7 +845,9 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
   function disposeTerrainCache(){
     if(disposed)return;
     disposed=true;
+    houseField?.dispose();
     cancelPending();
+    streetDrawing?.disposePending();
     for(const item of terrain){
       for(const cached of item.geometries.values())if(cached!==item.mesh.geometry)cached.dispose();
       item.geometries.clear();
@@ -543,10 +855,24 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
   }
   return {group,disposeTerrainCache,setQuality(distance, trees){buildingDistance=distance;treeDistance=trees;last=-Infinity;},
     setLodBudget(ms){if(disposed)return;lodBudget=Number.isFinite(ms)&&ms>0?ms:0;if(!lodBudget)while(pending)drainPending();},
-    pendingTerrain:()=>pending?pending.size:0,
+    pendingTerrain:()=>(pending?pending.size:0)+(streetDrawing?.pending()||0),
+    streetReady:streetDrawing?.ready,
+    // Street tiles round a map arrival advance while the map still covers the screen (main.js; drawing only).
+    prepareStreets:(x,z)=>{if(!disposed)streetDrawing?.update(x,z);},
     stats:()=>({buildings:buildingCount,trees:data.trees.length/4,terrainTiles:terrain.length}),update(camera,elapsed,playerPosition=camera.position){
     if(disposed)return;
+    for(const {chunks,distant} of bridgeTerrainViews){
+      const distance=distant.geometry.boundingBox.distanceToPoint(camera.position);
+      const far=distance>(distant.visible?600:650);
+      if(far===distant.visible)continue;
+      distant.visible=far;
+      for(const chunk of chunks)chunk.visible=!far;
+    }
+    const streetRider=playerPosition.position||playerPosition;
+    updateShelf?.(streetRider.x,streetRider.z);
+    streetDrawing?.update(streetRider.x,streetRider.z);
     drainPending();
+    houseField?.update(camera.position);
     for(const b of boats){
       const cycle=(elapsed*b.route.speed+b.length*b.phase)%(2*b.length),forward=cycle<b.length,d=forward?cycle:2*b.length-cycle;
       let i=1;while(i<b.lengths.length-1&&b.lengths[i]<d)i++;
@@ -555,6 +881,8 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
       b.boat.rotation.y=Math.atan2(c[0]-a[0],c[1]-a[1])+(forward?0:Math.PI);
     }
     for(const c of cargo)c.ship.position.z=c.z+Math.sin(elapsed*.003)*80;
+    // Near street trees: every frame (cheap unless the camera moved; see buildRegionalTrees' update)
+    regionTrees.update(camera.position);
     const rider=playerPosition.position||playerPosition,moved=Math.hypot(rider.x-lastRider.x,rider.z-lastRider.z)>100;
     if(elapsed-last<0.75&&!moved)return;last=elapsed;lastRider.x=rider.x;lastRider.z=rider.z;
     for(const item of terrain){if(item.far)continue;const d=Math.hypot(camera.position.x-item.t.x-item.t.size/2,camera.position.z-item.t.z-item.t.size/2);
@@ -563,7 +891,6 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
     if(pending&&!pending.size)pending=null;
     for(const mesh of roadMeshes){const c=mesh.geometry.boundingSphere.center;mesh.visible=Math.hypot(camera.position.x-c.x,camera.position.z-c.z)<3000;}
     for(const mesh of buildingMeshes){const c=mesh.boundingSphere.center;mesh.visible=Math.hypot(camera.position.x-c.x,camera.position.z-c.z)<buildingDistance;}
-    regionTrees.update(camera.position);
     for(const mesh of treeMeshes){const c=mesh.geometry.boundingSphere.center;mesh.visible=Math.hypot(camera.position.x-c.x,camera.position.z-c.z)<treeDistance;}
   }};
 }
@@ -579,7 +906,10 @@ function buildSFRegion(scene, { paintIntervals = null } = {}) {
 const { cos, normalize, uniform, transformNormalToView } = window.NYC.TSL;
 // Full species detail within trees.js's LOD_NEAR (105 m), its whole-crown level 2 beyond, to NEAR_RADIUS. One variant
 // per species and no middle level: every pool is a draw (and a shadow-cascade draw for level 0), so 12 pools, not 30.
+// The disk follows the camera every NEAR_STEP; the 105 m rule is re-tested tree by tree every NEAR_RELEVEL, with the
+// core field's 6 m hysteresis (trees.js LOD_HYSTERESIS), so trees in a row change one by one, each near its distance.
 const NEAR_RADIUS = 520, NEAR_FULL = 105, NEAR_STEP = 40, NEAR_CELL = 100, NEAR_MAX_ABOVE = 350;
+const NEAR_HYSTERESIS = 6, NEAR_RELEVEL = 2;
 // trees.js species (0 plane, 1 locust, 2 elm, 3 ficus, 4 palm, 5 conifer) per regional source. Street inventory: the
 // class shares of the 27,918 core DataSF street trees (js/sf-geodata.js, tools/tree-classes.json); forest and park
 // canopy (land-cover estimates in tools/geo-region.mjs): visual estimates.
@@ -590,6 +920,8 @@ const REGION_SPECIES = {
 };
 // [crown base, top, crown radius] (m, scale 1) of trees.js's level-2 species trees, for runs without trees.js (tests)
 const FALLBACK_TREE_SHAPES = [[3.9, 12.6, 6], [1.5, 9.8, 5.4], [4.4, 13.5, 7.5], [0.9, 7.4, 4.5], [6.1, 12.3, 4.9], [1.4, 11.6, 5.4]];
+// Model top per species that a regional tree's data height maps to (trees.js's level-2 tops up to 2026-12-01, exact)
+const TREE_SCALE_TOP = [12.61380386352539, 9.876445770263672, 13.503597259521484, 7.49784517288208, 12.39742374420166, 11.726195335388184];
 const hashTree = (x, z, s) => { const v = Math.sin(x * 127.1 + z * 311.7 + s * 74.7) * 43758.5453; return v - Math.floor(v); };
 
 // Unit far tree: crown = icosahedron (y -1..1, radially jittered 0.88..1, smooth outward normals, brighter on top);
@@ -648,29 +980,42 @@ function createFarTreeMaterial(center, radius) {
   mat.normalNode = transformNormalToView(worldN).normalize();
   const above = varying(local.y, 'vFarTreeHeight');
   const bark = new THREE.Color(0x4a3f31);
-  const leaf = C.rgb.mul(1.05).mul(ao.mul(0.45).add(0.55));
+  // (0.7: the level-2 crowns it continues are open, with deep leaves and twigs in them since 2026-12-01)
+  const leaf = C.rgb.mul(1.05 * 0.7).mul(ao.mul(0.45).add(0.55));
   mat.colorNode = mix(vec3(bark.r, bark.g, bark.b).mul(ao.mul(0.4).add(0.6)), leaf, isCrown);
   mat.roughnessNode = mix(float(0.93), float(0.66), isCrown);
   mat.aoNode = mix(float(0.44), float(1.0), smoothstep(0.0, 68.0, above)).mul(smoothstep(0.0, 7.5, above).mul(0.22).add(0.78))
     .mul(ao.mul(0.75).add(0.25));
-  mat.translucencyNode = C.rgb.mul(vec3(1.0, 1.2, 0.45)).mul(1.05).mul(ao.mul(0.8).add(0.2)).mul(isCrown);
+  mat.translucencyNode = C.rgb.mul(vec3(1.0, 1.2, 0.45)).mul(1.05 * 0.7).mul(ao.mul(0.8).add(0.2)).mul(isCrown);
+  // Like the level-2 cards it continues (trees.js farShade), a solid crown loses half the sun to its own leaves
+  // (FoliageLightingModel: sun only)
+  mat.selfShadeNode = float(1).sub(isCrown.mul(0.5));
   return mat;
 }
 
 function buildRegionalTrees(data, M, group) {
   const T = data.trees, count = T.length / 4, inventory = data.manifest.trees?.counts?.inventory ?? count;
   const NYC = window.NYC, assets = NYC.getTreeAssets ? NYC.getTreeAssets() : null, SPECIES = NYC.TREE_SPECIES;
-  // Far crown proportions from the species' level-2 trees: a solid crown a little inside the leaf cards' extent
+  // Far crown proportions from the species' full-detail (level-0) trees, which the level-2 crowns now imitate (their
+  // cards' transparent margins overstate the crown): a solid crown a little inside the leaf cards' extent, its base no
+  // lower than 12% of the height
+  // `top` (the model height a tree's data height maps to) stays the level-2 top it was before 2026-12-01, so no tree
+  // changes size.
   const shapes = FALLBACK_TREE_SHAPES.map(([b, top, r], s) => {
+    let leafTop = top, reach = 0;
     if (assets) {
-      const geo = assets.geos[s][0][2], p = geo.attributes.position.array, a = geo.attributes.aTree.array;
-      b = Infinity; top = 0; r = 0;
+      const geo = assets.geos[s][0][0], p = geo.attributes.position.array, a = geo.attributes.aTree.array;
+      b = Infinity; leafTop = 0; r = 0;
       for (let i = 0; i < p.length / 3; i++) {
-        top = Math.max(top, p[i * 3 + 1]);
-        if (a[i * 4] > 0.5) { b = Math.min(b, p[i * 3 + 1]); r = Math.max(r, Math.hypot(p[i * 3], p[i * 3 + 2])); }
+        if (a[i * 4] > 0.5) { b = Math.min(b, p[i * 3 + 1]); leafTop = Math.max(leafTop, p[i * 3 + 1]); r = Math.max(r, Math.hypot(p[i * 3], p[i * 3 + 2])); }
       }
+      top = TREE_SCALE_TOP[s];
+      b = Math.max(b, top * 0.12);
+      // (the near pools' bounds also hold the level-2 cards, whose margins reach further)
+      const far = assets.geos[s][0][2].attributes.position.array;
+      for (let i = 0; i < far.length / 3; i++) reach = Math.max(reach, Math.hypot(far[i * 3], far[i * 3 + 2]), r);
     }
-    return { top, base: (b + (top - b) * 0.12) / top, radius: r * 0.72 / top, cone: s === 5 ? 1 : 0 };
+    return { top, base: (b + (leafTop - b) * 0.12) / top, radius: r * 0.72 / top, reach: (reach || r) / top, cone: s === 5 ? 1 : 0 };
   });
   const tintOf = (s, r3, r1, out) => {
     out.setHex(SPECIES ? SPECIES[s].tints[Math.floor(r3 * 2.999)] : 0x486745).multiplyScalar(0.82 + r1 * 0.36);
@@ -688,6 +1033,8 @@ function buildRegionalTrees(data, M, group) {
     }
     let s = shares[shares.length - 1][0];
     for (let a = 0, acc = 0; a < shares.length; a++) { acc += shares[a][1]; if (r4 < acc) { s = shares[a][0]; break; } }
+    if(data.palacePlanting && i>=data.palacePlanting.first)
+      s=data.palacePlanting.species[i-data.palacePlanting.first] ?? s;
     info.species = s; info.yaw = r2 * Math.PI * 2;
     info.sy = h / shapes[s].top; info.sxz = info.sy * (0.9 + r3 * 0.2); info.r1 = r1; info.r2 = r2; info.r3 = r3;
     return info;
@@ -728,8 +1075,9 @@ function buildRegionalTrees(data, M, group) {
   }
 
   // ---- Near pool (needs trees.js's shared species geometry) ----
-  const stats = { nearRadius: 0, nearInstances: 0, regroups: 0, pools: 0, capacity: 0 };
-  let regroup = null;
+  const stats = { nearRadius: 0, nearInstances: 0, regroups: 0, pools: 0, capacity: 0,
+    relevels: 0, moved: 0, lastMoved: 0, lastRegroup: 0, uploadBytes: 0 };
+  let regroup = null, relevel = null;
   if (assets && count) {
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     for (let k = 0; k < T.length; k += 4) { minX = Math.min(minX, T[k]); maxX = Math.max(maxX, T[k]); minZ = Math.min(minZ, T[k + 2]); maxZ = Math.max(maxZ, T[k + 2]); }
@@ -782,9 +1130,88 @@ function buildRegionalTrees(data, M, group) {
     stats.pools = pools.length;
     const counts = new Int32Array(pools.length), poolIndex = new Map(pools.map((m, i) => [m, i]));
     const bmin = new Float64Array(pools.length * 3), bmax = new Float64Array(pools.length * 3);
+    // Which tree each pool slot holds, and whether a tree is drawn near (1) or far (0): the near rule is decided per
+    // tree with NEAR_HYSTERESIS round NEAR_FULL, so a tree changes at its own distance and turning back does not undo it.
+    const slotTree = pools.map(m => new Int32Array(m.instanceMatrix.count)), nearOf = new Uint8Array(count);
+    let diskX = 1e9, diskZ = 1e9, diskR2 = 0;
+    const nearNow = (i, d2) => d2 < (nearOf[i] ? NEAR_FULL + NEAR_HYSTERESIS : NEAR_FULL - NEAR_HYSTERESIS) ** 2;
+    // Instance slot n of pool pi <- tree i (transform, tint, species) and the pool's bounds grown to hold it
+    const writeSlot = (mesh, pi, n, i) => {
+      const k = i * 4, x = T[k], y = T[k + 1], z = T[k + 2], h = T[k + 3], s = speciesOf[i];
+      const { yaw, sy, sxz, r1, r2, r3 } = treeInfo(i), cs = Math.cos(yaw), sn = Math.sin(yaw);
+      const e = mesh.instanceMatrix.array, o = n * 16;
+      e[o] = cs * sxz; e[o + 1] = 0; e[o + 2] = -sn * sxz; e[o + 3] = 0;
+      e[o + 4] = 0; e[o + 5] = sy; e[o + 6] = 0; e[o + 7] = 0;
+      e[o + 8] = sn * sxz; e[o + 9] = 0; e[o + 10] = cs * sxz; e[o + 11] = 0;
+      e[o + 12] = x; e[o + 13] = y; e[o + 14] = z; e[o + 15] = 1;
+      tintOf(s, r3, r1, tint);
+      const td = mesh.geometry.attributes.aTreeData.array;
+      td[n * 4] = tint.r; td[n * 4 + 1] = tint.g; td[n * 4 + 2] = tint.b; td[n * 4 + 3] = s + r2 * 0.999;
+      slotTree[pi][n] = i;
+      const b = pi * 3, w = Math.max(shapes[s].radius * 1.6, shapes[s].reach * 1.15) * h;
+      bmin[b] = Math.min(bmin[b], x - w); bmin[b + 1] = Math.min(bmin[b + 1], y); bmin[b + 2] = Math.min(bmin[b + 2], z - w);
+      bmax[b] = Math.max(bmax[b], x + w); bmax[b + 1] = Math.max(bmax[b + 1], y + h * 1.1); bmax[b + 2] = Math.max(bmax[b + 2], z + w);
+    };
+    // Slots [first, last] of a pool changed: add them to what the next draw uploads (earlier ranges may still be
+    // pending if the pool was not drawn since; a long list collapses to one span)
+    const flag = (mesh, first, last) => {
+      for (const attr of [mesh.instanceMatrix, mesh.geometry.attributes.aTreeData]) {
+        const r = attr.updateRanges, start = first * attr.itemSize, end = (last + 1) * attr.itemSize;
+        if (r.length >= 8) {
+          let a = start, z = end;
+          for (const q of r) { a = Math.min(a, q.start); z = Math.max(z, q.start + q.count); }
+          attr.clearUpdateRanges(); attr.addUpdateRange(a, z - a);
+        } else attr.addUpdateRange(start, end - start);
+        attr.needsUpdate = true;
+        stats.uploadBytes += (end - start) * 4;
+      }
+    };
+    const sphereOf = (mesh, pi) => {
+      const b = pi * 3, sphere = mesh.boundingSphere;
+      sphere.center.set((bmin[b] + bmax[b]) / 2, (bmin[b + 1] + bmax[b + 1]) / 2, (bmin[b + 2] + bmax[b + 2]) / 2);
+      sphere.radius = Math.hypot(bmax[b] - bmin[b], bmax[b + 1] - bmin[b + 1], bmax[b + 2] - bmin[b + 2]) / 2;
+    };
+    // Between full regroups: only trees within reach of the near rule are tested; one that crosses it moves between its
+    // species' two pools (the pool's last instance fills the hole), two slots written per move.
+    const REACH = NEAR_FULL + NEAR_HYSTERESIS + NEAR_RELEVEL;
+    relevel = (cx, cy, cz) => {
+      if (!diskR2) return;
+      const i0 = Math.max(0, Math.floor((cx - REACH - minX) / NEAR_CELL)), i1 = Math.min(gw - 1, Math.floor((cx + REACH - minX) / NEAR_CELL));
+      const j0 = Math.max(0, Math.floor((cz - REACH - minZ) / NEAR_CELL)), j1 = Math.min(gh - 1, Math.floor((cz + REACH - minZ) / NEAR_CELL));
+      let moved = 0;
+      for (let j = j0; j <= j1; j++) for (let ci = i0; ci <= i1; ci++) {
+        const c = j * gw + ci;
+        for (let m = start[c]; m < start[c + 1]; m++) {
+          const i = members[m], k = i * 4, x = T[k], z = T[k + 2];
+          if ((x - diskX) ** 2 + (z - diskZ) ** 2 >= diskR2) continue; // not in the pools
+          const dx = x - cx, dz = z - cz, dy = T[k + 1] + T[k + 3] * 0.5 - cy;
+          const near = nearNow(i, dx * dx + dz * dz + dy * dy) ? 1 : 0;
+          if (near === nearOf[i]) continue;
+          const s = speciesOf[i], from = near ? lod2[s] : lod0[s], to = near ? lod0[s] : lod2[s];
+          const pf = poolIndex.get(from), pt = poolIndex.get(to);
+          if (!to || counts[pt] >= to.instanceMatrix.count) continue; // (a full pool keeps the tree where it is)
+          const list = slotTree[pf];
+          let slot = -1;
+          for (let q = 0; q < counts[pf]; q++) if (list[q] === i) { slot = q; break; }
+          if (slot < 0) continue;
+          const last = --counts[pf];
+          if (slot !== last) {
+            const e = from.instanceMatrix.array, td = from.geometry.attributes.aTreeData.array;
+            e.copyWithin(slot * 16, last * 16, last * 16 + 16); td.copyWithin(slot * 4, last * 4, last * 4 + 4);
+            list[slot] = list[last]; flag(from, slot, slot);
+          }
+          from.count = counts[pf]; from.visible = counts[pf] > 0;
+          const n = counts[pt]++;
+          writeSlot(to, pt, n, i); flag(to, n, n); sphereOf(to, pt);
+          to.count = counts[pt]; to.visible = true;
+          nearOf[i] = near; moved++;
+        }
+      }
+      stats.relevels++; stats.moved += moved; stats.lastMoved = moved;
+    };
     regroup = (cx, cy, cz) => {
       const above = cy - (Terrain && Terrain.loaded ? Terrain.groundAt(cx, cz) : 0);
-      const R = above > NEAR_MAX_ABOVE ? 0 : NEAR_RADIUS, R2 = R * R, F2 = NEAR_FULL * NEAR_FULL;
+      const R = above > NEAR_MAX_ABOVE ? 0 : NEAR_RADIUS, R2 = R * R;
       counts.fill(0); bmin.fill(Infinity); bmax.fill(-Infinity);
       if (R > 0) {
         const i0 = Math.max(0, Math.floor((cx - R - minX) / NEAR_CELL)), i1 = Math.min(gw - 1, Math.floor((cx + R - minX) / NEAR_CELL));
@@ -795,21 +1222,11 @@ function buildRegionalTrees(data, M, group) {
             const i = members[m], k = i * 4, x = T[k], y = T[k + 1], z = T[k + 2], h = T[k + 3];
             const dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
             if (d2 >= R2) continue;
-            const dy = y + h * 0.5 - cy, s = speciesOf[i];
-            const mesh = d2 + dy * dy < F2 ? lod0[s] : lod2[s];
-            const pi = poolIndex.get(mesh), n = counts[pi]++;
-            const { yaw, sy, sxz, r1, r2, r3 } = treeInfo(i), cs = Math.cos(yaw), sn = Math.sin(yaw);
-            const e = mesh.instanceMatrix.array, o = n * 16;
-            e[o] = cs * sxz; e[o + 1] = 0; e[o + 2] = -sn * sxz; e[o + 3] = 0;
-            e[o + 4] = 0; e[o + 5] = sy; e[o + 6] = 0; e[o + 7] = 0;
-            e[o + 8] = sn * sxz; e[o + 9] = 0; e[o + 10] = cs * sxz; e[o + 11] = 0;
-            e[o + 12] = x; e[o + 13] = y; e[o + 14] = z; e[o + 15] = 1;
-            tintOf(s, r3, r1, tint);
-            const td = mesh.geometry.attributes.aTreeData.array;
-            td[n * 4] = tint.r; td[n * 4 + 1] = tint.g; td[n * 4 + 2] = tint.b; td[n * 4 + 3] = s + r2 * 0.999;
-            const b = pi * 3, w = shapes[s].radius * h * 1.6;
-            bmin[b] = Math.min(bmin[b], x - w); bmin[b + 1] = Math.min(bmin[b + 1], y); bmin[b + 2] = Math.min(bmin[b + 2], z - w);
-            bmax[b] = Math.max(bmax[b], x + w); bmax[b + 1] = Math.max(bmax[b + 1], y + h * 1.1); bmax[b + 2] = Math.max(bmax[b + 2], z + w);
+            const dy = y + h * 0.5 - cy, s = speciesOf[i], near = nearNow(i, d2 + dy * dy) && lod0[s] ? 1 : 0;
+            let mesh = near ? lod0[s] : lod2[s], pi = poolIndex.get(mesh);
+            if (near && counts[pi] >= mesh.instanceMatrix.count) { mesh = lod2[s]; pi = poolIndex.get(mesh); } // (never: capacity)
+            nearOf[i] = mesh === lod0[s] ? 1 : 0;
+            writeSlot(mesh, pi, counts[pi]++, i);
           }
         }
       }
@@ -819,34 +1236,42 @@ function buildRegionalTrees(data, M, group) {
         total += n;
         if (n > 0) {
           // Upload just the instances in use. Resolve the attributes here: main.js swaps instanceMatrix for a storage
-          // attribute on WebGPU.
+          // attribute on WebGPU. (Everything in use is rewritten: earlier pending ranges are covered.)
           for (const attr of [mesh.instanceMatrix, mesh.geometry.attributes.aTreeData]) {
             attr.clearUpdateRanges(); attr.addUpdateRange(0, n * attr.itemSize); attr.needsUpdate = true;
+            stats.uploadBytes += n * attr.itemSize * 4;
           }
-          const b = pi * 3, sphere = mesh.boundingSphere;
-          sphere.center.set((bmin[b] + bmax[b]) / 2, (bmin[b + 1] + bmax[b + 1]) / 2, (bmin[b + 2] + bmax[b + 2]) / 2);
-          sphere.radius = Math.hypot(bmax[b] - bmin[b], bmax[b + 1] - bmin[b + 1], bmax[b + 2] - bmin[b + 2]) / 2;
+          sphereOf(mesh, pi);
         }
         mesh.count = n; mesh.visible = n > 0;
       });
       // The far trees hide exactly the disk the pool draws, from the next render on
       nearCenter.value.set(cx, cz); nearRadius.value = R;
-      stats.nearRadius = R; stats.nearInstances = total; stats.regroups++;
+      diskX = cx; diskZ = cz; diskR2 = R2;
+      stats.nearRadius = R; stats.nearInstances = total; stats.regroups++; stats.lastRegroup = total;
     };
   }
-  let lastX = Infinity, lastY = Infinity, lastZ = Infinity;
+  let lastX = Infinity, lastY = Infinity, lastZ = Infinity, levelX = Infinity, levelY = Infinity, levelZ = Infinity;
   return {
     farChunk,
     stats: () => ({ ...stats }),
+    // Every frame from region.update: a full regroup (the 520 m disk follows the camera) after NEAR_STEP of movement,
+    // otherwise the near rule re-tested after NEAR_RELEVEL; never both in one frame.
     update(p) {
       if (!regroup || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return;
       const y = Number.isFinite(p.y) ? p.y : 0, dx = p.x - lastX, dz = p.z - lastZ;
-      if (dx * dx + dz * dz < NEAR_STEP * NEAR_STEP && Math.abs(y - lastY) < NEAR_STEP) return;
-      lastX = p.x; lastY = y; lastZ = p.z;
-      regroup(p.x, y, p.z);
+      if (dx * dx + dz * dz >= NEAR_STEP * NEAR_STEP || Math.abs(y - lastY) >= NEAR_STEP) {
+        lastX = levelX = p.x; lastY = levelY = y; lastZ = levelZ = p.z;
+        regroup(p.x, y, p.z);
+        return;
+      }
+      const lx = p.x - levelX, lz = p.z - levelZ, ly = y - levelY;
+      if (lx * lx + lz * lz + ly * ly < NEAR_RELEVEL * NEAR_RELEVEL) return;
+      levelX = p.x; levelY = y; levelZ = p.z;
+      relevel(p.x, y, p.z);
     }
   };
 }
 
-Object.assign(window.NYC,{loadSFRegion,installRegionTerrain,buildSFRegion,decodeRegionRLE});
+Object.assign(window.NYC,{loadSFRegion,installRegionTerrain,buildSFRegion,applyStreetTreeEdits,decodeRegionRLE});
 })();

@@ -42,8 +42,17 @@ const smooth = (e0, e1, x) => {
 const ATLAS_SIZE = 1024;
 const TILE = ATLAS_SIZE / 2;
 const GUTTER = 8; // px kept clear round every tile, so mip levels don't bleed between tiles
-const TILE_FAR = 3;
-const tileOrigin = (k) => [(k % 2) * TILE, (k >> 1) * TILE];
+// Tile 3 holds four far-crown sub-tiles (256 px): each is one species' own near foliage, a crown section of its full
+// level-0 sprays projected onto a card (see FAR_TILES). Tile ids 4..7 address them.
+const FAR_TILES = [
+  { painter: 0 }, // 4: plane (palmate sprays)
+  { painter: 1 }, // 5: locust (fronds)
+  { painter: 3 }, // 6: ficus (elm leaves; the elm and the conifer share it, the conifer's branch-end masses too)
+  { painter: 4, fronds: true } // 7: palm frond, drawn standing along its length
+];
+const FAR_TILE_OF = [4, 5, 6, 6, 7, 6]; // species -> far sub-tile
+const tileOrigin = (k) => k >= 4 ? [TILE + ((k - 4) % 2) * (TILE / 2), TILE + ((k - 4) >> 1) * (TILE / 2)] : [(k % 2) * TILE, (k >> 1) * TILE];
+const tileSize = (k) => k >= 4 ? TILE / 2 : TILE;
 
 // Spray primitives in metres (x right, y up from the card's attachment point): twigs (polylines) & leaves
 function buildSprays(rng) {
@@ -147,19 +156,7 @@ function buildSprays(rng) {
     sprays.push(prims);
   }
 
-  // 3. Far-canopy clump: a ragged, roundish mass of leaves (one card stands for a whole section of a distant crown)
-  {
-    const prims = [];
-    const lobes = Array.from({ length: 7 }, () => ({ a: R(0, Math.PI * 2), r: R(0.75, 1.0), w: R(0.5, 0.9) }));
-    const edge = (ang) => 1.25 * lobes.reduce((m, l) => Math.max(m, l.r * Math.cos(Math.min(Math.PI / 2, Math.abs(((ang - l.a + Math.PI * 3) % (Math.PI * 2)) - Math.PI) / l.w))), 0.6);
-    for (let k = 0; k < 520; k++) {
-      const ang = R(0, Math.PI * 2);
-      const rr = Math.sqrt(rng()) * edge(ang);
-      const p = [Math.cos(ang) * rr, 1.3 + Math.sin(ang) * rr];
-      prims.push({ type: 'oval', p, a: R(-Math.PI, Math.PI), len: R(0.16, 0.22), wid: 0.55, t: Math.min(1, Math.max(0, (p[1] - 0.2) / 2.2)) });
-    }
-    sprays.push(prims);
-  }
+  // (Tile 3, the far crowns, is painted afterwards from the species' own near foliage: paintFarTiles.)
   return sprays;
 }
 
@@ -212,18 +209,9 @@ function createLeafAtlasPixels() {
     const b = sprayBounds(prims);
     const [ox, oy] = tileOrigin(k);
     const room = TILE - 2 * GUTTER;
-    let s;
-    let cx;
-    let by;
-    if (k === TILE_FAR) {
-      s = room / Math.max(b.maxX - b.minX, b.maxY - b.minY);
-      cx = ox + TILE / 2 - ((b.minX + b.maxX) / 2) * s;
-      by = oy + TILE / 2 + ((b.minY + b.maxY) / 2) * s;
-    } else {
-      s = Math.min((room / 2) / Math.max(-b.minX, b.maxX), room / Math.max(b.maxY, 0.01));
-      cx = ox + TILE / 2;
-      by = oy + TILE - GUTTER;
-    }
+    const s = Math.min((room / 2) / Math.max(-b.minX, b.maxX), room / Math.max(b.maxY, 0.01));
+    const cx = ox + TILE / 2;
+    const by = oy + TILE - GUTTER;
     tileMeters[k] = room / s;
     const X = (p) => cx + p[0] * s;
     const Y = (p) => by - p[1] * s;
@@ -303,7 +291,9 @@ function createLeafAtlasPixels() {
     }
   });
 
-  // Colour data + coverage -> level 0, then a mip chain whose alpha keeps each tile's coverage
+  paintFarTiles(col, cov, tileMeters);
+
+  // Colour data + coverage -> level 0, then a mip chain whose alpha keeps each tile's (and far sub-tile's) coverage
   const data = col.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data;
   const mask = cov.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data;
   const level0 = new Uint8Array(ATLAS_SIZE * ATLAS_SIZE * 4);
@@ -313,7 +303,82 @@ function createLeafAtlasPixels() {
     level0[i + 2] = data[i + 2];
     level0[i + 3] = mask[i + 3];
   }
-  return { level0, mipmaps: coverageMips(level0, ATLAS_SIZE, 2), tileMeters };
+  return { level0, mipmaps: coverageMips(level0, ATLAS_SIZE, 2, 128, FAR_TILES.map((_, j) => [...tileOrigin(4 + j), TILE / 2])), tileMeters };
+}
+
+// Far sub-tiles: an average crown section of the painter species' level-0 tree. Every level-0 spray card of the tree
+// is assigned to one of its far cards (farLayout); each member card is drawn, as projected onto its far card's plane
+// and in that card's unit frame, from its own spray tile. A random share (FAR_DENSITY / far cards) of all members is
+// drawn, back to front, so the tile holds one average section: its leaves, twigs, gaps and outline come from the
+// tree itself. Canvas affine transforms are an exact orthographic projection of a flat card.
+const FAR_DENSITY = [2.2, 1.75, 1.1, 0.7]; // per far sub-tile: how many average sections overlap in it
+function paintFarTiles(col, cov, tileMeters) {
+  if (typeof col.drawImage !== 'function') return; // (headless test canvases)
+  // Spray tiles at a quarter of their size (a member card is drawn some 40-80 px wide), as the source of the
+  // projection: colour with coverage as alpha, and coverage alone
+  const Q = 4;
+  const small = (draw) => {
+    const c = document.createElement('canvas');
+    c.width = c.height = ATLAS_SIZE / Q;
+    const g = c.getContext('2d');
+    draw(g);
+    return c;
+  };
+  const src = small((g) => {
+    g.drawImage(col.canvas, 0, 0, ATLAS_SIZE, ATLAS_SIZE, 0, 0, ATLAS_SIZE / Q, ATLAS_SIZE / Q);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(cov.canvas, 0, 0, ATLAS_SIZE, ATLAS_SIZE, 0, 0, ATLAS_SIZE / Q, ATLAS_SIZE / Q);
+  });
+  const covSrc = small((g) => g.drawImage(cov.canvas, 0, 0, ATLAS_SIZE, ATLAS_SIZE, 0, 0, ATLAS_SIZE / Q, ATLAS_SIZE / Q));
+  const rng = mulberry32(20261201);
+  FAR_TILES.forEach((ft, j) => {
+    const tile = 4 + j;
+    const [ox, oy] = tileOrigin(tile);
+    const size = tileSize(tile);
+    const room = size - 2 * GUTTER;
+    const { members, cards } = farLayout(ft.painter, 0, tileMeters);
+    const pick = Math.min(1, FAR_DENSITY[j] / cards.length);
+    const chosen = members.filter(() => rng() < pick).sort((a, b) => a.depth - b.depth);
+    for (const c of [col, cov]) {
+      c.save();
+      c.beginPath();
+      c.rect(ox + GUTTER, oy + GUTTER, room, room);
+      c.clip();
+    }
+    for (const m of chosen) {
+      // Source tile pixels (sx, sy) -> card units (a across 0..1, b down 0..1) -> world -> far card (u, v in -0.5..0.5)
+      const [tx, ty] = tileOrigin(m.tile);
+      const W = (tileSize(m.tile) - 2 * GUTTER) / Q;
+      const sx0 = (tx + GUTTER) / Q;
+      const sy0 = (ty + GUTTER) / Q;
+      const mirror = rng() < 0.5 ? -1 : 1;
+      // u(a, b) = u0 + ua * a + ub * b (likewise v), with a, b in 0..1 across the source rectangle
+      const ua = m.su * mirror;
+      const va = m.sv * mirror;
+      const u0 = m.u0 - ua / 2 + m.uu;
+      const v0 = m.v0 - va / 2 + m.vu;
+      const ub = -m.uu;
+      const vb = -m.vu;
+      // destination pixels: X = ox + G + (u + 0.5) room, Y = oy + G + (0.5 - v) room
+      const X0 = ox + GUTTER + (u0 + 0.5) * room;
+      const Y0 = oy + GUTTER + (0.5 - v0) * room;
+      const m11 = (ua * room) / W;
+      const m12 = (-va * room) / W;
+      const m21 = (ub * room) / W;
+      const m22 = (-vb * room) / W;
+      const dx = X0 - m11 * sx0 - m21 * sy0;
+      const dy = Y0 - m12 * sx0 - m22 * sy0;
+      for (const [c, source] of [[col, src], [cov, covSrc]]) {
+        c.setTransform(m11, m12, m21, m22, dx, dy);
+        c.drawImage(source, sx0, sy0, W, W, sx0, sy0, W, W);
+      }
+    }
+    for (const c of [col, cov]) {
+      c.restore();
+      c.setTransform(1, 0, 0, 1, 0, 0);
+    }
+  });
+  src.width = src.height = covSrc.width = covSrc.height = 1;
 }
 
 function createLeafAtlas() {
@@ -338,23 +403,48 @@ function createLeafAtlas() {
 
 // Box-filtered mip chain whose alpha is rescaled per tile so the share of texels above the alpha-test cutoff stays as
 // it is at level 0 (otherwise alpha-tested foliage thins out and vanishes at distance)
-function coverageMips(level0, size, tiles, cutoff = 128) {
+// `subs`: square regions [x, y, size] (level-0 px) inside the last tile that keep their own coverage while they are at
+// least a texel wide (the far crowns' sub-tiles); the tile as a whole keeps the mean of theirs below that.
+function coverageMips(level0, size, tiles, cutoff = 128, subs = []) {
   const levels = [{ data: level0, width: size, height: size }];
   const target = [];
   const tilePx = size / tiles;
+  const covered = (x0, y0, w) => {
+    let n = 0;
+    for (let y = y0; y < y0 + w; y++) for (let x = x0; x < x0 + w; x++) if (level0[(y * size + x) * 4 + 3] >= cutoff) n++;
+    return n / (w * w);
+  };
   for (let ty = 0; ty < tiles; ty++) {
-    for (let tx = 0; tx < tiles; tx++) {
-      let n = 0;
-      for (let y = ty * tilePx; y < (ty + 1) * tilePx; y++) {
-        for (let x = tx * tilePx; x < (tx + 1) * tilePx; x++) if (level0[(y * size + x) * 4 + 3] >= cutoff) n++;
-      }
-      target.push(n / (tilePx * tilePx));
-    }
+    for (let tx = 0; tx < tiles; tx++) target.push(covered(tx * tilePx, ty * tilePx, tilePx));
   }
+  const subTarget = subs.map(([x, y, w]) => covered(x, y, w));
   const meanTarget = target.reduce((a, b) => a + b, 0) / target.length;
+  // Rescale alpha in region (x0, y0, w: level px) of level h so its share above the cutoff is `share`
+  const hist = new Uint32Array(256);
+  const keep = (dst, h, x0, y0, w, share) => {
+    const want = share * w * w;
+    hist.fill(0);
+    for (let y = y0; y < y0 + w; y++) for (let x = x0; x < x0 + w; x++) hist[dst[(y * h + x) * 4 + 3]]++;
+    let acc = 0;
+    let aStar = 255;
+    for (let a = 255; a >= 1; a--) {
+      acc += hist[a];
+      if (acc >= want) {
+        aStar = a;
+        break;
+      }
+    }
+    const scale = cutoff / Math.max(aStar, 1);
+    if (Math.abs(scale - 1) < 0.01) return;
+    for (let y = y0; y < y0 + w; y++) {
+      for (let x = x0; x < x0 + w; x++) {
+        const i = (y * h + x) * 4 + 3;
+        dst[i] = Math.min(255, Math.round(dst[i] * scale));
+      }
+    }
+  };
   let src = level0;
   let w = size;
-  const hist = new Uint32Array(256);
   while (w > 1) {
     const h = w >> 1;
     const dst = new Uint8Array(h * h * 4);
@@ -368,30 +458,18 @@ function coverageMips(level0, size, tiles, cutoff = 128) {
     }
     const nt = h >= tiles ? tiles : 1;
     const tp = h / nt;
+    const f = h / size; // level px per level-0 px
+    const subsHere = subs.length && nt === tiles && subs.every(([, , sw]) => sw * f >= 1);
     for (let ty = 0; ty < nt; ty++) {
       for (let tx = 0; tx < nt; tx++) {
-        const want = (nt === tiles ? target[ty * tiles + tx] : meanTarget) * tp * tp;
-        hist.fill(0);
-        for (let y = ty * tp; y < (ty + 1) * tp; y++) for (let x = tx * tp; x < (tx + 1) * tp; x++) hist[dst[(y * h + x) * 4 + 3]]++;
-        let acc = 0;
-        let aStar = 255;
-        for (let a = 255; a >= 1; a--) {
-          acc += hist[a];
-          if (acc >= want) {
-            aStar = a;
-            break;
-          }
-        }
-        const scale = cutoff / Math.max(aStar, 1);
-        if (Math.abs(scale - 1) < 0.01) continue;
-        for (let y = ty * tp; y < (ty + 1) * tp; y++) {
-          for (let x = tx * tp; x < (tx + 1) * tp; x++) {
-            const i = (y * h + x) * 4 + 3;
-            dst[i] = Math.min(255, Math.round(dst[i] * scale));
-          }
-        }
+        const k = ty * tiles + tx;
+        if (subsHere && k === tiles * tiles - 1) continue; // the sub-regions keep this tile's coverage
+        const share = nt !== tiles ? meanTarget
+          : subs.length && k === tiles * tiles - 1 ? subTarget.reduce((a, b) => a + b, 0) / subTarget.length : target[k];
+        keep(dst, h, tx * tp, ty * tp, tp, share);
       }
     }
+    if (subsHere) subs.forEach(([x, y, sw], j) => keep(dst, h, x * f, y * f, sw * f, subTarget[j]));
     levels.push({ data: dst, width: h, height: h });
     src = dst;
     w = h;
@@ -403,7 +481,11 @@ function coverageMips(level0, size, tiles, cutoff = 128) {
 // 2. SPECIES: trunk / leader (radius, top, lean), scaffold limbs (count, heights up the leader, tilt off vertical and
 //    length blended from the lowest to the highest limb), branches & twigs (count, span along the parent, angle off it,
 //    length as a share of the parent or in metres), bending per metre (up: toward the sky, out: away from the trunk,
-//    droop: down, growing toward the tips), leaf cards per twig (scale, droop) and the per-tree foliage tints (sRGB).
+//    droop: down, growing toward the tips), leaf cards per twig (scale, droop; fill: spray size on levels 0 and 1, so
+//    the thinner crowns read as leafy from the saddle at no triangle cost; fill1: level 1's, if different; farShade: tenths of the sun the far level's
+//    cards lose, standing for the near level's shadow on itself; farSize, farSpread: far card size and spread;
+//    farAO: a far occlusion multiplier; massTile, massSize: a dense mass card from that sub-tile, metres, centred on
+//    every branch end, two crossed, in place of the branch-end spray) and the per-tree foliage tints (sRGB).
 //    Scale 1 is a mature park tree; street trees are planted smaller.
 // =====================================================================================================================
 const SPECIES = [
@@ -413,7 +495,7 @@ const SPECIES = [
     limbs: { n: 6, y: [3.4, 7.4], tilt: [1.0, 0.36], len: [4.6, 2.8], r: 0.62, up: 0.07, out: 0, droop: 0, jitter: 0.07, segs: 6 },
     branches: { n: 4, t: [0.3, 0.98], angle: [0.55, 0.95], len: [0.62, 0.42], up: 0.06, out: 0.02, droop: 0, jitter: 0.1, segs: 4 },
     twigs: { n: 3, t: [0.3, 1.0], angle: [0.6, 1.05], len: [1.15, 0.75], up: 0.02, out: 0, droop: 0.04, jitter: 0.12, segs: 2 },
-    cards: { perTwig: 2, scale: [0.85, 1.1], droop: 0.05 },
+    cards: { perTwig: 2, scale: [0.85, 1.1], droop: 0.05, fill: 1.2, farShade: 3 },
     tints: [0x4b6a29, 0x5a7a2f, 0x3f5e25]
   },
   { // 1: Honey locust: slim trunk forking into spreading, zigzag limbs, an open layered crown of feathery fronds
@@ -422,7 +504,7 @@ const SPECIES = [
     limbs: { n: 5, y: [2.6, 5.0], tilt: [1.12, 0.55], len: [4.2, 2.8], r: 0.68, up: 0.04, out: 0, droop: 0, jitter: 0.16, segs: 6 },
     branches: { n: 4, t: [0.3, 0.98], angle: [0.6, 1.05], len: [0.6, 0.42], up: 0.03, out: 0.03, droop: 0.02, jitter: 0.16, segs: 4 },
     twigs: { n: 3, t: [0.3, 1.0], angle: [0.55, 1.0], len: [1.0, 0.65], up: 0, out: 0, droop: 0.06, jitter: 0.14, segs: 2 },
-    cards: { perTwig: 2, scale: [0.85, 1.1], droop: 0.1 },
+    cards: { perTwig: 2, scale: [0.85, 1.1], droop: 0.1, fill: 1.4, farShade: 4, farSpread: 1.25 },
     tints: [0x7b8c33, 0x8d9b3d, 0x6c7f2d]
   },
   { // 2: American elm: trunk forking low into upright limbs that arch outward, a tall vase with drooping twigs
@@ -431,7 +513,7 @@ const SPECIES = [
     limbs: { n: 5, y: [3.3, 4.1], tilt: [0.36, 0.22], len: [7.4, 7.0], r: 0.6, up: 0, out: 0.075, droop: 0, jitter: 0.06, segs: 7 },
     branches: { n: 5, t: [0.35, 1.0], angle: [0.5, 0.85], len: [0.44, 0.3], up: 0, out: 0.05, droop: 0.07, jitter: 0.1, segs: 4 },
     twigs: { n: 3, t: [0.3, 1.0], angle: [0.5, 0.95], len: [1.3, 0.85], up: 0, out: 0, droop: 0.16, jitter: 0.12, segs: 2 },
-    cards: { perTwig: 2, scale: [0.85, 1.1], droop: 0.4 },
+    cards: { perTwig: 2, scale: [0.85, 1.1], droop: 0.4, fill: 1.1, farShade: 1, farSize: 0.66 },
     tints: [0x44622a, 0x53702e, 0x3a5724]
   },
   // San Francisco's street trees (P4.5, sf-street-details.js) add three more from the same rules:
@@ -441,7 +523,7 @@ const SPECIES = [
     limbs: { n: 7, y: [1.9, 2.6], tilt: [1.05, 0.5], len: [3.6, 2.6], r: 0.6, up: 0.1, out: 0, droop: 0, jitter: 0.1, segs: 6 },
     branches: { n: 5, t: [0.25, 0.98], angle: [0.5, 0.95], len: [0.55, 0.4], up: 0.05, out: 0.03, droop: 0.02, jitter: 0.12, segs: 4 },
     twigs: { n: 4, t: [0.3, 1.0], angle: [0.6, 1.05], len: [1.0, 0.7], up: 0.03, out: 0, droop: 0.03, jitter: 0.12, segs: 2 },
-    cards: { perTwig: 3, scale: [0.9, 1.15], droop: 0.05 },
+    cards: { perTwig: 3, scale: [0.9, 1.15], droop: 0.05, fill: 1.25, farShade: 4, farSize: 0.84, farAO: 1.08 },
     tints: [0x2f4a22, 0x3a5527, 0x29421d]
   },
   { // 4: Palm (Canary Island date, Mexican fan, queen): a tall bare trunk under a head of arching fronds
@@ -450,16 +532,18 @@ const SPECIES = [
     limbs: { n: 16, y: [8.6, 9.0], tilt: [1.5, 0.35], len: [3.6, 2.6], r: 0.15, up: 0, out: 0, droop: 0.22, jitter: 0.05, segs: 5 },
     branches: { n: 0, t: [0.15, 0.98], angle: [1.1, 1.3], len: [0.18, 0.1], up: 0, out: 0, droop: 0.05, jitter: 0.05, segs: 2 },
     twigs: { n: 0, t: [0.6, 1.0], angle: [0.3, 0.5], len: [0.5, 0.4], up: 0, out: 0, droop: 0.1, jitter: 0.05, segs: 1 },
-    cards: { perTwig: 2, scale: [2.2, 2.6], droop: 0.3 },
+    cards: { perTwig: 2, scale: [2.2, 2.6], droop: 0.3, farShade: 6, farSize: 0.82 },
     tints: [0x5b6e2c, 0x6a7a33, 0x4f6427]
   },
-  { // 5: Conifer (pines, cypress, fern pine): a straight leader, near-level limbs shortening upward into a cone
+  { // 5: Conifer (Monterey pine and cypress, fern pine): a straight leader, a few layered limbs into a rounded, uneven
+    // head, each branch ending in a dense dark mass (massTile: the ficus far sub-tile), as the street pines and cypresses
+    // read from the saddle (photo og06, Grandview); the far crown shares the same sub-tile
     name: 'conifer', tile: 1,
     trunk: { r: 0.3, top: 11, lean: 0.02, segs: 9 },
-    limbs: { n: 14, y: [1.8, 10.5], tilt: [1.45, 1.0], len: [3.4, 0.7], r: 0.35, up: 0.02, out: 0, droop: 0.05, jitter: 0.06, segs: 4 },
-    branches: { n: 3, t: [0.3, 0.95], angle: [0.7, 1.1], len: [0.45, 0.3], up: 0, out: 0.02, droop: 0.05, jitter: 0.1, segs: 3 },
-    twigs: { n: 2, t: [0.3, 1.0], angle: [0.6, 1.0], len: [0.9, 0.6], up: 0, out: 0, droop: 0.08, jitter: 0.1, segs: 2 },
-    cards: { perTwig: 2, scale: [0.8, 1.0], droop: 0.1 },
+    limbs: { n: 10, y: [2.6, 10.2], tilt: [1.3, 0.75], len: [3.8, 1.8], r: 0.35, up: 0.03, out: 0, droop: 0.04, jitter: 0.06, segs: 4 },
+    branches: { n: 4, t: [0.3, 0.98], angle: [0.6, 1.0], len: [0.5, 0.35], up: 0.02, out: 0.02, droop: 0.04, jitter: 0.1, segs: 3 },
+    twigs: { n: 2, t: [0.3, 1.0], angle: [0.6, 1.0], len: [0.9, 0.6], up: 0, out: 0, droop: 0.06, jitter: 0.1, segs: 2 },
+    cards: { perTwig: 2, scale: [0.8, 1.0], droop: 0.1, fill: 1.3, fill1: 1.25, massTile: 6, massSize: 2.6, farShade: 3 },
     tints: [0x23402a, 0x2c4a30, 0x1f3a26]
   }
 ];
@@ -663,15 +747,16 @@ function addTube(gb, b, radial, stride, aoAt, swayAt) {
 }
 
 // Leaf card: bottom edge centred on `at`, rising along `up`, facing `face`; uv over atlas tile `tile` (mirrored or not)
-function addCard(gb, at, up, face, size, tile, mirror, rnd, crown) {
+function addCard(gb, at, up, face, size, tile, mirror, rnd, crown, aoScale = 1, mass = false) {
   const side = new V3().crossVectors(up, face).normalize();
   const nrm = new V3().crossVectors(side, up).normalize();
   const [ox, oy] = tileOrigin(tile);
+  const ts = tileSize(tile);
   let u0 = (ox + GUTTER) / ATLAS_SIZE;
-  let u1 = (ox + TILE - GUTTER) / ATLAS_SIZE;
+  let u1 = (ox + ts - GUTTER) / ATLAS_SIZE;
   if (mirror) [u0, u1] = [u1, u0];
   const vTop = (oy + GUTTER) / ATLAS_SIZE;
-  const vBot = (oy + TILE - GUTTER) / ATLAS_SIZE;
+  const vBot = (oy + ts - GUTTER) / ATLAS_SIZE;
   const corners = [
     [-0.5, 0, u0, vBot],
     [0.5, 0, u1, vBot],
@@ -683,7 +768,8 @@ function addCard(gb, at, up, face, size, tile, mirror, rnd, crown) {
   for (const [sx, sy, u, v] of corners) {
     p.copy(at).addScaledVector(side, sx * size).addScaledVector(up, sy * size);
     const { n, ao } = crown.shade(p, nrm);
-    gb.vertex(p, n, u, v, 1, ao, lerp(0.8, 1.0, sy), rnd);
+    // (a mass card's sway weight carries +2: the material samples its far sub-tile coarser, createTreeMaterial)
+    gb.vertex(p, n, u, v, 1, Math.min(1, ao * aoScale), lerp(0.8, 1.0, sy) + (mass ? 2 : 0), rnd);
   }
   gb.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
 }
@@ -748,12 +834,14 @@ function placeCards(sp, branches, lod, tileMeters, rng, crown) {
     if (face.lengthSq() < 1e-4) face = new V3(0, 1, 0).cross(up);
     return { up, face: face.normalize() };
   };
-  const size = tileMeters[sp.tile];
+  const size = tileMeters[sp.tile] * (lod === 0 ? sp.cards.fill || 1 : lod === 1 ? sp.cards.fill1 || sp.cards.fill || 1 : 1);
   if (sp.fronds && lod <= 1) {
     // palm fronds: cards along each frond (limb), overlapping from its base to its tip
     const step = lod === 0 ? 0.11 : 0.2;
+    let group = -1;
     for (const b of branches) {
       if (b.level !== 1) continue;
+      group++;
       for (let t = 0.08; t < 1; t += step) {
         const a = along(b, t);
         const up = a.d.clone();
@@ -763,8 +851,8 @@ function placeCards(sp, branches, lod, tileMeters, rng, crown) {
         const at = a.p.clone().addScaledVector(up, -size * 0.25);
         const sz = size * R(sp.cards.scale[0], sp.cards.scale[1]) * (lod === 0 ? 1 : 1.3) * lerp(1.0, 0.55, t);
         // two cards crossed along the frond: one lying on it, one standing in it (seen from below and from the side)
-        cards.push({ at, up, face, size: sz, tile: sp.tile });
-        cards.push({ at, up, face: face.clone().applyAxisAngle(up, Math.PI / 2), size: sz, tile: sp.tile });
+        cards.push({ at, up, face, size: sz, tile: sp.tile, group });
+        cards.push({ at, up, face: face.clone().applyAxisAngle(up, Math.PI / 2), size: sz, tile: sp.tile, group });
       }
     }
     return cards;
@@ -780,12 +868,19 @@ function placeCards(sp, branches, lod, tileMeters, rng, crown) {
         cards.push({ at: a.p, up, face, size: size * R(sp.cards.scale[0], sp.cards.scale[1]), tile: sp.tile });
       }
     }
-    // a card at the end of every branch fills the gap between its twigs
+    // a card at the end of every branch fills the gap between its twigs (massTile: a dense foliage mass centred on the
+    // branch end instead, drawn from that far sub-tile: a conifer's limbs carry dark masses, not single sprays)
     for (const b of branches) {
       if (b.level !== 2) continue;
       const a = along(b, 1);
       const { up, face } = orient(a.p, a.d, sp.cards.droop);
-      cards.push({ at: a.p, up, face, size: size * R(0.9, 1.1), tile: sp.tile });
+      if (sp.cards.massTile) {
+        const sz = sp.cards.massSize * R(0.9, 1.1);
+        const at = a.p.clone().addScaledVector(up, -sz * 0.45);
+        cards.push({ at, up, face, size: sz, tile: sp.cards.massTile, mass: true });
+        // (and one across it, so the mass has depth from every side)
+        cards.push({ at, up, face: face.clone().applyAxisAngle(up, Math.PI / 2), size: sz * 0.9, tile: sp.cards.massTile, mass: true });
+      } else cards.push({ at: a.p, up, face, size: size * R(0.9, 1.1), tile: sp.tile });
     }
   } else if (lod === 1) {
     for (const b of branches) {
@@ -794,33 +889,18 @@ function placeCards(sp, branches, lod, tileMeters, rng, crown) {
         const a = along(b, Math.min(1, t + R(-0.06, 0.04)));
         const { up, face } = orient(a.p, a.d, sp.cards.droop);
         const at = a.p.clone().addScaledVector(outward(a.p), 0.35);
-        cards.push({ at, up, face, size: size * R(1.35, 1.6), tile: sp.tile });
+        if (sp.cards.massTile && t === 1.0) {
+          const sz = sp.cards.massSize * 1.15 * R(0.9, 1.1);
+          cards.push({ at: at.addScaledVector(up, -sz * 0.45), up, face, size: sz, tile: sp.cards.massTile, mass: true });
+        } else cards.push({ at, up, face, size: size * R(1.35, 1.6), tile: sp.tile });
       }
-    }
-  } else {
-    // Fibonacci directions over the crown, fewer underneath; cards centred just inside the shell, facing out
-    const n = 18;
-    const meanR = (crown.R.x + crown.R.y + crown.R.z) / 3;
-    const s = Math.max(meanR * 1.25, 2.4);
-    for (let i = 0; i < n; i++) {
-      const y = 1 - (i + 0.5) / n * 1.55; // 1 .. -0.55
-      const r = Math.sqrt(Math.max(0, 1 - y * y));
-      const ph = i * 2.39996 + R(-0.2, 0.2);
-      const dir = new V3(Math.cos(ph) * r, y, Math.sin(ph) * r);
-      const center = crown.C.clone().add(dir.clone().multiply(crown.R).multiplyScalar(0.58));
-      const face = dir.clone().add(new V3(R(-0.25, 0.25), R(-0.25, 0.25), R(-0.25, 0.25))).normalize();
-      let up = new V3(0, 1, 0).addScaledVector(face, -face.y);
-      if (up.lengthSq() < 1e-3) up = new V3(1, 0, 0);
-      up.normalize().applyAxisAngle(face, R(-0.5, 0.5));
-      const at = center.clone().addScaledVector(up, -s * 0.5);
-      cards.push({ at, up, face, size: s, tile: TILE_FAR });
     }
   }
   return cards;
 }
 
-// One species / variant: [lod0, lod1, lod2] geometries (lod 2 only for variant 0)
-function buildTreeGeometries(speciesIndex, variant, tileMeters) {
+// The tree's skeleton, its level-0 spray cards and the crown they make (shared by the geometry and the far tiles)
+function treeLayout(speciesIndex, variant, tileMeters) {
   const sp = SPECIES[speciesIndex];
   const seed = 7919 * (speciesIndex + 1) + 104729 * (variant + 1);
   const branches = growTree(sp, seed);
@@ -836,7 +916,114 @@ function buildTreeGeometries(speciesIndex, variant, tileMeters) {
     pts.push(c.at.clone().addScaledVector(c.up, c.size * 0.5));
     pts.push(c.at.clone().addScaledVector(c.up, c.size));
   }
-  const crown = makeCrown(pts);
+  return { sp, seed, branches, cards0, crown: makeCrown(pts) };
+}
+
+// Far level (lod 2) cards: each stands for one section of the level-0 crown (up to 18 sections: the spray cards split
+// by k-means round the crown, a palm's by frond), centred on it, facing out of the crown (a palm frond's standing
+// across it), as large as the section. Its far sub-tile shows an average section of the same tree, so the far crown
+// keeps the near tree's outline, gaps, leaf size and density. members: every level-0 card in its section's unit frame
+// (paintFarTiles).
+const FAR_SECTIONS = 18;
+const FAR_SPREAD = 1.12;
+function farLayout(speciesIndex, variant, tileMeters, layout = treeLayout(speciesIndex, variant, tileMeters)) {
+  const { sp, seed, cards0, crown } = layout;
+  const rng = mulberry32(seed ^ 0x2545f491);
+  const centreOf = (c) => c.at.clone().addScaledVector(c.up, c.size * 0.5);
+  const pts = cards0.map(centreOf);
+  let groupOf;
+  if (sp.fronds) groupOf = cards0.map((c) => c.group);
+  else {
+    // k-means from Fibonacci seeds over the crown ellipsoid (fewer underneath), ten Lloyd steps: deterministic
+    const centres = Array.from({ length: FAR_SECTIONS }, (_, i) => {
+      const y = 1 - (i + 0.5) / FAR_SECTIONS * 1.55;
+      const r = Math.sqrt(Math.max(0, 1 - y * y));
+      const ph = i * 2.39996;
+      return crown.C.clone().add(new V3(Math.cos(ph) * r, y, Math.sin(ph) * r).multiply(crown.R).multiplyScalar(0.6));
+    });
+    groupOf = new Int32Array(pts.length);
+    for (let it = 0; it < 10; it++) {
+      pts.forEach((p, i) => {
+        let best = 0;
+        let bd = Infinity;
+        centres.forEach((c, k) => { const d = p.distanceToSquared(c); if (d < bd) { bd = d; best = k; } });
+        groupOf[i] = best;
+      });
+      const sum = centres.map(() => [new V3(), 0]);
+      pts.forEach((p, i) => { sum[groupOf[i]][0].add(p); sum[groupOf[i]][1]++; });
+      sum.forEach(([s, n], k) => { if (n) centres[k].copy(s).divideScalar(n); });
+    }
+  }
+  const groups = new Map();
+  cards0.forEach((c, i) => {
+    if (!groups.has(groupOf[i])) groups.set(groupOf[i], []);
+    groups.get(groupOf[i]).push(i);
+  });
+  const cards = [];
+  const members = [];
+  const corner = new V3();
+  for (const [, list] of [...groups].sort((a, b) => a[0] - b[0])) {
+    const c = new V3();
+    for (const i of list) c.add(pts[i]);
+    c.divideScalar(list.length);
+    // (a section's centroid sits inside its outer leaves: moved out from the crown's centre so the outline matches)
+    if (!sp.fronds) c.sub(crown.C).multiplyScalar(sp.cards.farSpread || FAR_SPREAD).add(crown.C);
+    let up;
+    let face;
+    if (sp.fronds) {
+      // standing along the frond: up its mean direction, facing across it horizontally
+      up = new V3();
+      for (const i of list) up.add(cards0[i].up);
+      up.normalize();
+      face = new V3().crossVectors(up, new V3(0, 1, 0));
+      if (face.lengthSq() < 1e-4) face.set(1, 0, 0);
+      face.normalize();
+    } else {
+      face = new V3((c.x - crown.C.x) / crown.R.x, (c.y - crown.C.y) / crown.R.y * 0.6, (c.z - crown.C.z) / crown.R.z);
+      if (face.lengthSq() < 1e-4) face.set(1, 0, 0);
+      face.normalize();
+      up = new V3(0, 1, 0).addScaledVector(face, -face.y);
+      if (up.lengthSq() < 1e-3) up = new V3(1, 0, 0).addScaledVector(face, -face.x);
+      up.normalize().applyAxisAngle(face, (rng() - 0.5) * 0.8);
+    }
+    const U = new V3().crossVectors(up, face).normalize(); // addCard's `side`
+    const V = new V3().crossVectors(face, U).normalize();
+    // Section size: 99th percentile of its members' corner offsets in the card plane, both axes
+    const ext = [];
+    for (const i of list) {
+      const m = cards0[i];
+      const side = new V3().crossVectors(m.up, m.face).normalize();
+      for (const [sx, sy] of [[-0.5, 0], [0.5, 0], [0.5, 1], [-0.5, 1]]) {
+        corner.copy(m.at).addScaledVector(side, sx * m.size).addScaledVector(m.up, sy * m.size).sub(c);
+        ext.push(Math.max(Math.abs(corner.dot(U)), Math.abs(corner.dot(V))));
+      }
+    }
+    ext.sort((a, b) => a - b);
+    const S = 2 * ext[Math.min(ext.length - 1, Math.floor(ext.length * 0.99))];
+    const size = S * (sp.cards.farSize || 1); // (the painted section keeps frame S: farSize scales its leaves too)
+    // occlusion: the section's own cards' (they sit out on the twigs; the card's centre is deeper in the crown)
+    let ao = 0;
+    for (const i of list) ao += crown.shade(pts[i], cards0[i].face).ao;
+    const aoScale = ao / list.length / crown.shade(c, face).ao * (sp.cards.farAO || 1);
+    cards.push({ at: c.clone().addScaledVector(V, -size / 2), up: V, face, size, tile: FAR_TILE_OF[speciesIndex], far: true, aoScale });
+    for (const i of list) {
+      const m = cards0[i];
+      const side = new V3().crossVectors(m.up, m.face).normalize();
+      const d = m.at.clone().sub(c);
+      members.push({
+        tile: m.tile,
+        u0: d.dot(U) / S, su: m.size * side.dot(U) / S, uu: m.size * m.up.dot(U) / S,
+        v0: d.dot(V) / S, sv: m.size * side.dot(V) / S, vu: m.size * m.up.dot(V) / S,
+        depth: pts[i].clone().sub(c).dot(face) / S
+      });
+    }
+  }
+  return { cards, members, crown };
+}
+
+// One species / variant: [lod0, lod1, lod2] geometries (lod 2 only for variant 0)
+function buildTreeGeometries(speciesIndex, variant, tileMeters) {
+  const { sp, seed, branches, cards0, crown } = treeLayout(speciesIndex, variant, tileMeters);
 
   const geos = [];
   let rideTrunk = null;
@@ -862,8 +1049,10 @@ function buildTreeGeometries(speciesIndex, variant, tileMeters) {
         addTube(gb, b, b.level === 0 ? 5 : 3, b.level === 0 ? 4 : 6, aoAt, swayWeight);
       }
     }
-    const cards = lod === 0 ? cards0 : placeCards(sp, branches, lod, tileMeters, rng, crown);
-    for (const c of cards) addCard(gb, c.at, c.up, c.face, c.size, c.tile, rng() < 0.5, rng(), crown);
+    const cards = lod === 0 ? cards0 : lod === 1 ? placeCards(sp, branches, lod, tileMeters, rng, crown)
+      : farLayout(speciesIndex, variant, tileMeters, { sp, seed, cards0, crown }).cards;
+    // (far cards carry their random plus farShade in aTree.w: the material's far-crown self-shade, createTreeMaterial)
+    for (const c of cards) addCard(gb, c.at, c.up, c.face, c.size, c.tile, rng() < 0.5, rng() + (c.far ? sp.cards.farShade : 0), crown, c.aoScale, c.mass);
     const g = gb.build();
     g.userData = { species: sp.name, variant, lod, cards: cards.length, triangles: gb.idx.length / 3 };
     if (lod === 0) g.userData.rideTrunk = rideTrunk;
@@ -882,7 +1071,7 @@ const LOD_NEAR = 105;
 const LOD_MID = 420;
 const LOD_HYSTERESIS = 6;
 const RELEVEL_STEP = 10;
-const MAX_DIST = [3000, 1600, 950];
+const MAX_DIST = [3000, 1600, 950, 520]; // fourth tier: site-owned near planting
 const LOW_CUTOFF = 1150;
 
 function hashPos(x, y, z) {
@@ -951,7 +1140,7 @@ function createTreeField(scene, sites) {
     }
     tint.setHex(SPECIES[sp].tints[Math.floor(r3 * 2.999)]).multiplyScalar(.82 + r1 * .36);
     data.set([tint.r, tint.g, tint.b, sp + r2 * .999], i * 4);
-    px[i] = t.x; py[i] = (t.y || 0) + 6 * s; pz[i] = t.z; tier[i] = Math.min(2, t.tier || 0);
+    px[i] = t.x; py[i] = (t.y || 0) + 6 * s; pz[i] = t.z; tier[i] = Math.min(MAX_DIST.length-1, t.tier || 0);
     const key = Math.floor(t.x / TREE_CELL_SIZE) + ',' + Math.floor(t.z / TREE_CELL_SIZE);
     let cell = cells.get(key);
     if (!cell) cells.set(key, cell = { trees: [] });

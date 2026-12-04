@@ -129,6 +129,11 @@ function sfFrontDetails(details, box, o) {
   if (entry) {
     const a = bayAt(doorBay);
     const g = ground(a);
+    // Only the two Telegraph Hill walk corridors consume entry coordinates.
+    // Release the small list once their landings have been constructed.
+    const entryPoint=at(a,.18);
+    if(entryPoint[0]>-410 && entryPoint[0]<-105 && entryPoint[1]>-1610 && entryPoint[1]<-1420)
+      (window.NYC.hillDoorSites??=[]).push(entryPoint);
     const rise = datum - g;
     let room = 0;
     for (let out = 0.3; out < 8 && !o.roadAt(...at(a, out)); out += 0.28) room++;

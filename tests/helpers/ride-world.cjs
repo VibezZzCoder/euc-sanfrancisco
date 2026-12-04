@@ -13,8 +13,10 @@ function buildRideWorld(network){
   for(const f of ['sf-style','buildings','sf-buildings','road-network','grade-separation'])vm.runInContext(fs.readFileSync(path.join(root,`js/${f}.js`),'utf8'),context);
   NYC.buildSFDetailMeshes=()=>{};
   const city=NYC.buildCityBlocks(stub(),{sf:true});
+  const roadObstacles=[...landmarks.colliders,...bridges.colliders,...city.colliders]
+    .filter(c=>!c.obb && !c.skipRoadNetwork);
   const grade=NYC.buildGradeSeparation(stub(),network);
-  built={colliders:[...landmarks.colliders,...bridges.colliders,...city.colliders].flatMap(c=>c.parts||[c]).concat(grade.colliders),grade};
+  built={colliders:[...landmarks.colliders,...bridges.colliders,...city.colliders].flatMap(c=>c.parts||[c]).concat(grade.colliders),grade,roadObstacles};
   return built;
 }
 module.exports={buildRideWorld};

@@ -15,6 +15,24 @@ const root = join(__dirname, '..');
 const terrainFile = join(root, `data/terrain-${BOX}.bin`);
 const skip = (!existsSync(terrainFile) || BOX === 'slice') && 'needs the core terrain';
 
+test('freeway soffit coordinates span each deck; tunnel and bearing faces use the unmarked ceiling finish', {skip}, () => {
+  const mesh = build().grade.group.children.find(m=>m.name==='SFGradeSeparation_ceiling');
+  const {position,uv} = mesh.geometry.attributes;
+  assert.equal(uv.array.length/2,position.array.length/3);
+  let spans=0,unmarked=0;
+  for(let i=0;i<uv.array.length;i+=12) {
+    if(uv.array[i]===0) {unmarked++;continue;}
+    assert.equal(uv.array[i],2);
+    assert.equal(uv.array[i+2],1);
+    assert.ok(uv.array[i+5]>uv.array[i+1]);
+    assert.equal(uv.array[i+12],3);
+    assert.equal(uv.array[i+24],3);
+    i+=24;
+    spans++;
+  }
+  assert.ok(spans>100 && unmarked>0);
+});
+
 // Just enough of THREE for the builder: geometry kept as arrays, materials as plain objects
 class Vector3 { constructor(x = 0, y = 0, z = 0) { Object.assign(this, { x, y, z }); } }
 class Group { constructor() { this.children = []; } add(...o) { this.children.push(...o); } }

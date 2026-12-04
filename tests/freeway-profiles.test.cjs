@@ -23,7 +23,7 @@ function bayBridge(context) {
   const constants = section(source, 'const BB =', '\n');
   const frame = section(source, '  const frame =', '\n');
   const model = section(source, '  let bayDeck = null;', '    const depth =');
-  const lookup = section(source, '  function bridgeDeckAt(', '\n  scene.add(group);');
+  const lookup = section(source, '  function bridgeDeckAt(', '\n  if(lampPositions.length');
   context.bridgeSource = `const GEO=window.NYC.GEO, B=GEO.bridges, W=window.NYC.Terrain.waterLevel;
     const createParts=()=>({}); ${constants}${frame}${model}
     bayDeck={F,t0:tShore,t1:tPortal,upper,lower,half:BB.width/2+2}; } ${lookup};return bridgeDeckAt;`;

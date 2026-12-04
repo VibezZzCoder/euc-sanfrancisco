@@ -22,8 +22,10 @@ const Terrain = {
   h: 0,
   heights: null, // Float32Array of decoded samples (decoding once keeps heightAt to 4 loads)
   patches: [], // ground outside the data (the interim region ground, P5-1): { x0, z0, step, nx, nz, h, rect | cx, cz, rx, rz }
+  _pidx: null, // patchAt's lookup index (_patchIndex)
   patchesEnabled: true, // off while main.js builds the street network: it stays on the core's own terrain
   coreTransition: null,
+  site: null, // { minX, maxX, minZ, maxZ, heightAt(x, z) -> metres | undefined }
 
   load(header, q) {
     if (this.coreTransition) {
@@ -46,6 +48,12 @@ const Terrain = {
   },
 
   heightAt(x, z) {
+    // A site that rebuilt its own ground inside the core (js/sf-lombard.js) answers for it.
+    const site = this.site;
+    if (site && x >= site.minX && x <= site.maxX && z >= site.minZ && z <= site.maxZ) {
+      const y = site.heightAt(x, z);
+      if (y !== undefined) return y;
+    }
     const fi = (x - this.originX) / this.cell;
     const fj = (z - this.originZ) / this.cell;
     if (!(fi >= 0 && fj >= 0 && fi <= this.w - 1 && fj <= this.h - 1)) return this.patchAt(x, z);
@@ -123,20 +131,74 @@ const Terrain = {
     const u = (x - p.cx) / p.rx, v = (z - p.cz) / p.rz;
     return u * u * u * u + v * v * v * v <= 1;
   },
+  // Patch lookup index (2026-12-01): ~53 patches by the end of the rework, scanned in order for every query outside the
+  // core (outer traffic asks per wheel, every frame). A 512 m grid lists, per cell and in the array's own order, every
+  // patch whose grid rectangle reaches the cell; a query tests that short list exactly as the scan did, so the first
+  // patch that answers is the same. The index is rebuilt whenever the array or any element changed (sites unshift,
+  // splice or replace patches during construction; checked by identity on every query).
+  _patchIndex() {
+    const P = this.patches, I = this._pidx;
+    if (I && I.src === P && I.list.length === P.length) {
+      let same = true;
+      for (let k = 0; k < P.length; k++) if (I.list[k] !== P[k]) { same = false; break; }
+      if (same) return I.none ? null : I;
+    }
+    const CELL = 512, boxes = [];
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (const p of P) {
+      const b = [p.x0 - 1, p.z0 - 1, p.x0 + (p.nx - 1) * p.step + 1, p.z0 + (p.nz - 1) * p.step + 1];
+      if (!b.every(Number.isFinite)) return (this._pidx = { src: P, list: P.slice(), none: true }), null;
+      boxes.push(b); x0 = Math.min(x0, b[0]); z0 = Math.min(z0, b[1]); x1 = Math.max(x1, b[2]); z1 = Math.max(z1, b[3]);
+    }
+    if (!boxes.length) return (this._pidx = { src: P, list: P.slice(), none: true }), null;
+    const nx = Math.ceil((x1 - x0) / CELL) + 1, nz = Math.ceil((z1 - z0) / CELL) + 1;
+    const counts = new Uint32Array(nx * nz + 1);
+    const span = b => [Math.floor((b[0] - x0) / CELL), Math.floor((b[1] - z0) / CELL), Math.floor((b[2] - x0) / CELL), Math.floor((b[3] - z0) / CELL)];
+    for (const b of boxes) { const [a0, c0, a1, c1] = span(b); for (let j = c0; j <= c1; j++) for (let i = a0; i <= a1; i++) counts[j * nx + i + 1]++; }
+    for (let k = 1; k < counts.length; k++) counts[k] += counts[k - 1];
+    const fill = counts.slice(0, -1), items = new Uint16Array(counts[counts.length - 1]);
+    boxes.forEach((b, n) => { const [a0, c0, a1, c1] = span(b); for (let j = c0; j <= c1; j++) for (let i = a0; i <= a1; i++) items[fill[j * nx + i]++] = n; });
+    return this._pidx = { src: P, list: P.slice(), x0, z0, nx, nz, CELL, offsets: counts, items };
+  },
+  // The patches, in array order, whose grid rectangle may hold (x, z): every patch that can answer there. Fills `out`.
+  patchesNear(x, z, out) {
+    out.length = 0;
+    const I = this._patchIndex();
+    if (!I) { for (const p of this.patches) out.push(p); return out; }
+    const i = Math.floor((x - I.x0) / I.CELL), j = Math.floor((z - I.z0) / I.CELL);
+    if (!(i >= 0 && j >= 0 && i < I.nx && j < I.nz)) return out;
+    for (let k = I.offsets[j * I.nx + i], end = I.offsets[j * I.nx + i + 1]; k < end; k++) out.push(I.list[I.items[k]]);
+    return out;
+  },
   patchAt(x, z) {
     if (!this.patchesEnabled) return this.waterLevel - 5;
+    const I = this._patchIndex();
+    if (I) {
+      const i = Math.floor((x - I.x0) / I.CELL), j = Math.floor((z - I.z0) / I.CELL);
+      if (!(i >= 0 && j >= 0 && i < I.nx && j < I.nz)) return this.waterLevel - 5; // outside every patch's rectangle
+      const P = I.list, items = I.items;
+      for (let k = I.offsets[j * I.nx + i], end = I.offsets[j * I.nx + i + 1]; k < end; k++) {
+        const y = this._patchHeight(P[items[k]], x, z);
+        if (y !== undefined) return y;
+      }
+      return this.waterLevel - 5;
+    }
     for (const p of this.patches) {
-      const fi = (x - p.x0) / p.step, fj = (z - p.z0) / p.step;
-      if (!(fi >= 0 && fj >= 0 && fi <= p.nx - 1 && fj <= p.nz - 1) || !this.patchInside(p, x, z)) continue;
-      const i = Math.min(p.nx - 2, fi | 0), j = Math.min(p.nz - 2, fj | 0);
-      const tx = fi - i, tz = fj - j, k = j * p.nx + i, H = p.h;
-      if (p.coreTransition) return tx+tz<=1 ? H[k]+(H[k+1]-H[k])*tx+(H[k+p.nx]-H[k])*tz
-        : H[k+p.nx+1]-(H[k+p.nx+1]-H[k+p.nx])*(1-tx)-(H[k+p.nx+1]-H[k+1])*(1-tz);
-      const a = H[k] + (H[k + 1] - H[k]) * tx;
-      const b = H[k + p.nx] + (H[k + p.nx + 1] - H[k + p.nx]) * tx;
-      return a + (b - a) * tz;
+      const y = this._patchHeight(p, x, z);
+      if (y !== undefined) return y;
     }
     return this.waterLevel - 5;
+  },
+  _patchHeight(p, x, z) {
+    const fi = (x - p.x0) / p.step, fj = (z - p.z0) / p.step;
+    if (!(fi >= 0 && fj >= 0 && fi <= p.nx - 1 && fj <= p.nz - 1) || !this.patchInside(p, x, z)) return undefined;
+    const i = Math.min(p.nx - 2, fi | 0), j = Math.min(p.nz - 2, fj | 0);
+    const tx = fi - i, tz = fj - j, k = j * p.nx + i, H = p.h;
+    if (p.coreTransition || p.twinPeaks || p.palace || p.presidio) return tx+tz<=1 ? H[k]+(H[k+1]-H[k])*tx+(H[k+p.nx]-H[k])*tz
+      : H[k+p.nx+1]-(H[k+p.nx+1]-H[k+p.nx])*(1-tx)-(H[k+p.nx+1]-H[k+1])*(1-tz);
+    const a = H[k] + (H[k + 1] - H[k]) * tx;
+    const b = H[k + p.nx] + (H[k + p.nx + 1] - H[k + p.nx]) * tx;
+    return a + (b - a) * tz;
   },
 
   groundAt(x, z) {

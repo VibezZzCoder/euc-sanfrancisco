@@ -1,0 +1,21 @@
+# Eastern Golden Gate Park woodland
+
+`tools/build-gg-woodland.py` reads local DataSF Recreation and Park Properties (`gtr9-ntp6`), Street Centerlines (`3psu-pn9h`), curbs and sidewalks, plus the committed regional building, tree and ground-class records. See [city data sources](data-sources.md) for credits and database terms. The park properties are administrative sections, not planting polygons. The street-tree inventory does not survey the park's forest. Preserve the existing region's attribution, including © OpenStreetMap contributors for its ground mask. The generator makes no network requests.
+
+The belts of Monterey cypress, Monterey pine and blue gum are **authored planting**, not a tree-by-tree inventory. Meadow outlines, species, spacing, trunk diameters and height are estimates. The templates use the raised spreading limbs of cypress and irregular tiers of pine; the gum has a taller pale shaft. The former streetcar tunnel, Conservatory lawn, Concourse axis and museum forecourts must stay clear. Planting stops east of Crossover Drive. No photograph or aerial pixels are shipped.
+
+The SFB1 header gives the ground-tone field's origin, dimensions, cell spacing and tree count. One byte per ground-tone cell comes first, followed by seven bytes per tree: unsigned little-endian x and z offsets in metres, height in metres, species and a stable variation byte. Light draws only records with variation below 96. Both tiers register the trunk from the same dimensions as the mesh. The file is delivered gzipped. With Python and Pillow, run `python tools/build-gg-woodland.py --check` to verify both copies against the local raw inputs.
+
+## Promenade and visitor paths
+
+The header also contains paths in world metres, pavement width, and the source `cnn` street ID (zero for a garden walk). The park replaces John F Kennedy Drive from Stanyan to the Crossover junction, including both Stanyan entrance arms: **7530101, 7530201, 7530202, 7531000, 7532000, 7533000, 7534000, 7535000, 7536000, 7537000, 7538000, 7539000, 7540000**. The source is DataSF Street Centerlines `3psu-pn9h`. The game draws an estimated 12 m ribbon, narrowing to 7 m on the branched entrance. The lamps and directional blades are modelled after the JFK/Transverse intersection. The poppy ground paintings are original, not reproductions of the real promenade's art. The connecting walks are inferred. The park owns only those strips; Stanyan, Fulton, Lincoln, Crossover, connecting service streets, and the western continuation of JFK retain their street-layer records. Concourse road ownership is not changed by the Conservatory checkpoint.
+
+The regional street registry (where present) receives these IDs, the strips and their end profiles before it builds. The retained ground supplies the same triangular heights on both sides of the seam. Eight-metre terrain resolution limits the relief of the narrower walks; no raised duplicate deck is added. The independent trunk-clearance check includes both the park strips and the remaining regional street/sidewalk tiles.
+
+## Music Concourse and formal gardens
+
+The park also replaces visitor-circuit CNNs **4324002, 4324003, 4324004, 12011000, 12012000** end to end. Its registered polygons include the oval and museum forecourts. MLK and the service roads remain street-owned; the two park entrance arms end inside Stanyan's sidewalk. The five regional footprint replacements (source ordinals 85625, 85647, 85648, 86278, 86283) are supplied to the house loader, preserving indices for all other buildings.
+
+Reference 132 informs the facade, glazing and parterre; 134 the museum skyline and oval. Local studies P06–P09 inform the bandshell, copper facade and Academy roof. Their photographs are not game assets. Tree rows, fountains, access structures, roof hills, gate detailing and planting patterns are authored approximations, not surveys.
+
+Regeneration now requires NumPy as well as Pillow. The `grades` header contains sparse `[cityGridIndex, metres]` overrides fitted to the visitor walks on the shared 8 m lattice. The fit protects neighbouring mapped building footprints with a threshold margin and holds the Stanyan boundary fixed. The side approach provides a gentler alternative to the Conservatory's central stairs.

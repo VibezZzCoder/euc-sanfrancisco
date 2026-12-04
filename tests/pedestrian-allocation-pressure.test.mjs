@@ -5,8 +5,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import vm from 'node:vm';
+import { isDeepStrictEqual } from 'node:util';
 import * as THREE from '../vendor/three/build/three.webgpu.js';
 import trafficHarness from './helpers/traffic-harness.cjs';
+import oracle from './helpers/traffic-oracle.cjs';
 
 const root = new URL('../', import.meta.url);
 const checkpoint = 'fc9826b2872320bca7f08ac19d7141d3bbc31683';
@@ -46,7 +48,13 @@ const floor = (owner, x, z) => (owner?.floor || 0) + x * .13 - z * .29 + (z >= 3
 test('allocation changes retain all non-update code, including geometry, shader, crowd/PBO and bicycle pose', () => {
   const outside = source => [source.slice(0, source.indexOf('  update(dt, x, z, heading,')),
     source.slice(source.indexOf('\n  setPelvisRotation() {'))];
-  assert.deepEqual(outside(current), outside(baseline));
+  // Documented intended edit outside update(), applied to the baseline as well (outer street life, 2026-11-30):
+  // only the crowd's near level casts a sun shadow
+  const intended = source => source.replace('      mesh.castShadow = castShadow;\n',
+    '      // Only the near level casts a sun shadow: beyond farDistance a person\'s shadow is a few pixels, and the far\n' +
+    '      // level\'s own cascade draws cost more than it shows (outer street life, 2026-11-30)\n' +
+    '      mesh.castShadow = castShadow && detail === 1;\n');
+  assert.deepEqual(outside(current), outside(intended(baseline)));
   assert.notEqual(current, baseline, 'differential must compare different sources');
 });
 
@@ -215,6 +223,7 @@ test('combined current traffic/body/real gait replay matches fc9826b with visibl
     assert.equal(source.split(from).length, 2, `unique replay seam: ${from}`);
     return source.replace(from, to);
   };
+  sources[0]['js/traffic.js'] = oracle.currentTrafficRules(sources[0]['js/traffic.js']);
   function world(source) {
     // Observers preserve the original internal social RNG and route RNG implementations and record every result.
     const dynamic = replaceOne(source['js/sf-dynamic-bodies.js'], '  const rand = random ||', '  const rawRand = random ||');
@@ -254,6 +263,19 @@ test('combined current traffic/body/real gait replay matches fc9826b with visibl
     return result;
   }
   const variants = sources.map(world), [before, after] = variants;
+  // A failed whole-world assert can serialize hundreds of complete rigs. Find
+  // one divergent leaf instead; the passing comparison is still deep and exact.
+  function compareFacts(actual, expected, label) {
+    if (isDeepStrictEqual(actual, expected)) return;
+    if (actual && expected && typeof actual === 'object' && typeof expected === 'object') {
+      for (const key of new Set([...Object.keys(actual), ...Object.keys(expected)])) {
+        assert.equal(Object.hasOwn(actual,key), Object.hasOwn(expected,key), `${label}.${key} present`);
+        if (!isDeepStrictEqual(actual[key],expected[key])) compareFacts(actual[key],expected[key],`${label}.${key}`);
+      }
+      assert.fail(`${label}: type or prototype differs`);
+    }
+    assert.equal(actual, expected, label);
+  }
   const scalar = object => Object.fromEntries(Object.entries(object).filter(([, value]) => value === null ||
     !['object', 'function'].includes(typeof value)));
   function facts({ system, NYC }) {
@@ -276,7 +298,7 @@ test('combined current traffic/body/real gait replay matches fc9826b with visibl
     dodgeReturned: false, shoveReturned: false, bodyQueries: 0 };
   const seenPairs = new WeakSet(), visibility = new Map();
   let fixture = null, impactFrame = -1, elapsed = 0;
-  assert.deepEqual(facts(after), facts(before), 'initial complete worlds');
+  compareFacts(facts(after), facts(before), 'initial complete worlds');
   for (let frame = 0; frame < totals.frames; frame++) {
     // Sweep the existing elapsed-clock consumers faster than the motion dt, like the older isolated traffic
     // differential. This supplies bounded deterministic social/signal coverage without changing a probability/RNG.
@@ -306,7 +328,7 @@ test('combined current traffic/body/real gait replay matches fc9826b with visibl
         for (const key of ['ax', 'az', 'ux', 'uz', 'len', 'node', 'side', 'line', 'dir']) q[key] = p[key];
         q.t = p.t + 1.2; q.x = q.ax + q.ux * q.t; q.z = q.az + q.uz * q.t;
       }
-      assert.deepEqual(facts(after), facts(before), 'identical controlled interaction setup');
+      compareFacts(facts(after), facts(before), 'identical controlled interaction setup');
     }
     if (fixture && frame >= 100 && frame < 240 && impactFrame < 0 && before.system.peds[fixture.social].conversation) {
       for (const { system } of variants) {
@@ -316,7 +338,7 @@ test('combined current traffic/body/real gait replay matches fc9826b with visibl
         assert.equal(pair.a.conversation, null); assert.equal(pair.b.conversation, null);
       }
       impactFrame = frame; totals.impactAccepted++; totals.cooldownRejected++; totals.impactConversationEnds++;
-      assert.deepEqual(facts(after), facts(before), 'impact/interrupt boundary before ordinary traffic update');
+      compareFacts(facts(after), facts(before), 'impact/interrupt boundary before ordinary traffic update');
     }
     for (const { system, NYC, camera } of variants) {
       const audit = NYC.__replay;
@@ -347,7 +369,7 @@ test('combined current traffic/body/real gait replay matches fc9826b with visibl
       });
       assert.deepEqual(results[1], results[0], `ordered query frame ${frame}`); totals.bodyQueries++;
     }
-    assert.deepEqual(facts(after), facts(before), `combined frame ${frame}`);
+    compareFacts(facts(after), facts(before), `combined frame ${frame}`);
     const { system, NYC } = after, audit = NYC.__replay;
     totals.gaitUpdates += audit.updates.length; totals.solves += audit.solves.length;
     totals.resets += audit.resets.length; totals.drawPackets += audit.drawn.length;

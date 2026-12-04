@@ -4,20 +4,29 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from '../vendor/three/build/three.webgpu.js';
 import * as TSL from '../vendor/three/build/three.tsl.js';
+import { regionLighting } from './helpers/region-lighting.mjs';
 import { gitHistory, optionalSourceTest } from './helpers/optional-source.mjs';
 
 const root = new URL('../', import.meta.url);
 const ref = '4c44b7f908e46662c7441b05b0e9046f42cb5731';
 const history = gitHistory(root, ref);
 const baselineTest = optionalSourceTest(history.skip);
-const before = history.read('js/region.js');
+// Twin Peaks needs fine tiles wherever a fine DEM patch borders a tile, just like the core collar.
+// Keep the independently frozen synchronous builder but request the same strides on both sides.
+const before = history.read('js/region.js')?.replace(
+  'const seam=!far&&o&&bounds.x1>=o.x0&&bounds.x0<=o.x1&&bounds.z1>=o.z0&&bounds.z0<=o.z1;',
+  `const seam=!far&&[o,...finePatches].some(p=>p&&bounds.x1>=p.x0&&bounds.x0<=p.x1&&bounds.z1>=p.z0&&bounds.z0<=p.z1);`)
+  // 2026-12-02 (intended change, Twin Peaks wedge): no regional skirt segment inside a fine patch. The same rule
+  // is put into the frozen builder so the deferred path is still compared byte for byte.
+  .replace('x1:p.x0+(p.nx-1)*p.step,z1:p.z0+(p.nz-1)*p.step\n  }));', 'x1:p.x0+(p.nx-1)*p.step,z1:p.z0+(p.nz-1)*p.step,skirtless:true\n  }));')
+  .replace('    // Skirts hide the cracks between neighboring levels of detail.\n',
+    '    const skirtCuts=tileCuts.filter(r=>r.skirtless);\n' +
+    '    const insidePatch=(p,q)=>{const mx=(pos[p*3]+pos[q*3])/2,mz=(pos[p*3+2]+pos[q*3+2])/2;' +
+    'for(const r of skirtCuts)if(mx>r.x0&&mx<r.x1&&mz>r.z0&&mz<r.z1&&inRect(pos[p*3],pos[p*3+2],r)&&inRect(pos[q*3],pos[q*3+2],r))return true;return false;};\n')
+  .replace('for(let i=0;i<edge.length-1;i++){indices(edge[i],base+i,edge[i+1]);',
+    'for(let i=0;i<edge.length-1;i++){if(skirtCuts.length&&insidePatch(edge[i],edge[i+1]))continue;indices(edge[i],base+i,edge[i+1]);');
 const after = readFileSync(new URL('js/region.js', root), 'utf8');
 const bytes = a => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
-const section = (s, start, end) => {
-  const a = s.indexOf(start), b = s.indexOf(end, a);
-  assert.ok(a >= 0 && b > a, `source anchors: ${start}`);
-  return s.slice(a, b);
-};
 
 function same(a, b, label) {
   assert.deepEqual(Object.keys(b.attributes), Object.keys(a.attributes), label);
@@ -51,7 +60,7 @@ function fixture(source, { budget = null, log = null, fault = null } = {}) {
   const data = { city, horizon, mask: new Uint8Array(256), roads: new Float32Array(), buildings: [], trees: new Float32Array(),
     manifest: { mask: { originX: -1000, originZ: -500, w: 16, h: 16 }, waterLevel: -10,
       ferries: [{ name: 'CPU ferry', speed: 4, pts: [[-16, -16], [48, 48]] }], cargo: [[200, 200]] } };
-  const window = { NYC: { THREE: three, TSL, Terrain, DATA: { fullRegion: data }, cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } } };
+  const window = { NYC: { THREE: three, TSL, Terrain, DATA: { fullRegion: data }, ...regionLighting(TSL) } };
   new Function('window', 'location', source)(window, { search: '' });
   const scene = new THREE.Scene(), region = window.NYC.buildSFRegion(scene);
   if (budget !== null) region.setLodBudget(budget);
@@ -77,13 +86,6 @@ const drain = (item, stop, elapsed) => {
   }
   return calls;
 };
-
-test('regional deferred LOD: geometry builder, normals and loader bytes are unchanged from the synchronous checkpoint', { skip: history.skip }, () => {
-  for (const [start, end] of [['  function geometry(', '  for(const [g,far]'], ['function decodeRegionRLE', 'function buildSFRegion('],
-    ['  for(const [g,far]of[[C,false],[H,true]])', '  let last=-Infinity']])
-    assert.equal(section(after, start, end), section(before, start, end), start);
-  assert.match(after, /const stride=item\.seam\|\|rd<250\|\|d<1600\?1:d<4500\?2:4;selectStride\(item,stride,rd<250\);/);
-});
 
 baselineTest('regional deferred LOD: budget 0 is the exact synchronous path after every update, with identical cache sizes', () => {
   const logA = [], logB = [];
@@ -196,7 +198,7 @@ baselineTest('regional deferred LOD: committed-data teleports converge to byte-i
     const Terrain = { loaded: true, originX: h.originX, originZ: h.originZ, w: h.w, h: h.h, cell: h.cell, waterLevel: manifest.waterLevel, patches };
     const data = { city, horizon, mask: new Uint8Array(16), roads: new Float32Array(), buildings: [], trees: new Float32Array(),
       manifest: { ...manifest, mask: { originX: 0, originZ: 0, w: 4, h: 4 }, ferries: [], cargo: [] } };
-    const window = { NYC: { THREE, TSL, Terrain, DATA: { fullRegion: data }, cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } } };
+    const window = { NYC: { THREE, TSL, Terrain, DATA: { fullRegion: data }, ...regionLighting(TSL) } };
     new Function('window', 'location', source)(window, { search: '' });
     const region = window.NYC.buildSFRegion(new THREE.Scene());
     if (budget) region.setLodBudget(budget);

@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gitHistory } from './helpers/optional-source.mjs';
+import { withCurrentMarkings, currentRails } from './helpers/paint-layout.mjs';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import * as THREE from '../vendor/three/build/three.webgpu.js';
@@ -69,8 +70,18 @@ test('pedestrian shader port retains geometry, PBO and non-gait CPU bytes; gait 
     assert.ok(start >= 0 && end > start, 'exact gait source boundaries');
     return s.slice(0, start) + '  /* separately verified gait */\n' + s.slice(end);
   };
+  // Outer street life (2026-11-30) made only the near level cast a sun shadow: admit exactly that line and its
+  // comment, once, and nothing else.
+  const nearShadow = '      // Only the near level casts a sun shadow: beyond farDistance a person\'s shadow is a few pixels, and the far\n' +
+    '      // level\'s own cascade draws cost more than it shows (outer street life, 2026-11-30)\n' +
+    '      mesh.castShadow = castShadow && detail === 1;\n';
+  const withoutNearShadow = s => {
+    if (!s.includes(nearShadow)) return s;
+    assert.equal(s.indexOf(nearShadow), s.lastIndexOf(nearShadow), 'one near-only shadow line');
+    return s.replace(nearShadow, '      mesh.castShadow = castShadow;\n');
+  };
   const region = source => {
-    const s = withoutGait(source);
+    const s = withoutGait(withoutNearShadow(source));
     return [s.slice(s.indexOf('const { mergeGeometries }'), s.indexOf('/**\n * Material for one crowd mesh.')),
       s.slice(s.indexOf('// 4. CROWD:'))];
   };
@@ -241,16 +252,23 @@ function triangles(group) {
   group.traverse(mesh => {
     if (!mesh.isMesh) return;
     const g = mesh.geometry;
-    for (let i = 0; i < g.index.count; i += 3) result.push(JSON.stringify([0, 1, 2].map(k => attrs(g, g.index.getX(i + k)))));
+    // Attribute names and values matter; their registration order does not.
+    const names = Object.keys(g.attributes).sort();
+    for (let i = 0; i < g.index.count; i += 3) {
+      result.push(JSON.stringify([0, 1, 2].map(k => attrs(g, g.index.getX(i + k))), names));
+    }
   });
   return result;
 }
 test('ordered paint retains every original triangle and bounds full shader widening', differential, () => {
-  const a = paintFixture(source['road-paint']), b = paintFixture(baseline['road-paint']);
+  const a = paintFixture(source['road-paint']), b = paintFixture(withCurrentMarkings(currentRails(baseline['road-paint']), source['road-paint']));
   const scene = new THREE.Scene();
   const old = b.city.buildRoadPaint(scene, b.network), mesh = a.city.buildRoadPaint(scene, a.network);
   assert.ok(mesh.isMesh);
-  assert.deepEqual(triangles(mesh), triangles(old), 'ordered primitive stream, drape, normals and dash phase');
+  const actual = triangles(mesh), expected = triangles(old);
+  assert.equal(actual.length, expected.length, 'ordered triangle count');
+  for (let i = 0; i < actual.length; i++)
+    assert.equal(actual[i], expected[i], `ordered primitive ${i}: drape, normals and dash phase`);
   assert.equal(mesh.receiveShadow, true); assert.equal(mesh.castShadow, false); assert.equal(mesh.renderOrder, -1);
   assert.equal(mesh.frustumCulled, true);
   const g = mesh.geometry, p = new THREE.Vector3();

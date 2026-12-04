@@ -222,6 +222,14 @@ function mapLayers() {
 
   // Mapped arterial roads and freeway segments.
   L.mainRoads = new TiledLayer(1000);
+  const graph=window.NYC.DATA?.fullRegion?.streets?.graph;
+  if(graph){
+    L.regionStreets=new TiledLayer(400);
+    for(let i=0;i<graph.count;i++){
+      const e=graph.edge(i);
+      L.regionStreets.line([e.ax,e.az,e.bx,e.bz]);
+    }
+  }
   L.highways = new Path2D();
   for (const r of ROADS) {
     if (r.highway) {
@@ -1044,7 +1052,7 @@ class NYCMapSystem {
     if (![target?.x, target?.z].every(Number.isFinite)) return false;
     let result;
     try { result = this.onTeleport?.(target.x, target.z, target.heading, target.referenceY ?? target.y,
-      { departure: target.exact === true ? target.departure ?? 0 : 0, exact: target.exact === true }); }
+      { departure: target.exact === true ? target.departure ?? 0 : 0, exact: target.exact === true, ...(target.orbitYaw!==undefined && {orbitYaw:target.orbitYaw}), ...(target.frameSubject===true && {frameSubject:true}), ...(Number.isFinite(target.orbitPitch) && {orbitPitch:target.orbitPitch}), ...(Number.isFinite(target.lookUp) && {lookUp:target.lookUp}) }); }
     catch { result = null; }
     // A scenery pin, missing host callback or unchecked/async callback never proves supported arrival.
     const succeeded = result?.succeeded === true && [result.x, result.z].every(Number.isFinite);
@@ -1253,6 +1261,10 @@ class NYCMapSystem {
 
     // Subtle relief over the core lots, with labels and streets still legible.
     if (relief) { ctx.globalAlpha = 0.24; ctx.drawImage(relief.canvas, relief.x, relief.z, relief.width, relief.height); ctx.globalAlpha = 1; }
+    if(L.regionStreets){
+      ctx.strokeStyle=MAP.streets;ctx.lineWidth=Math.max(4,Math.min(9,px(1)));
+      L.regionStreets.each(v,p=>ctx.stroke(p));
+    }
 
     // 5. Building footprints, lowest first
     if (s >= 0.18) {

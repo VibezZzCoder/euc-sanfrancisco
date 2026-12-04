@@ -1,0 +1,79 @@
+{
+  "description": "Swept-path facts for the outer traffic bubble measured on the drawn street field: per-link car and walk bands, lanes and junction moves whose car footprint leaves the carriageway or meets a parked space, and stop bars where the bubble stops and the street layer paints none.",
+  "generator": "tools/build-outer-paths.mjs",
+  "license": "Derived from data/region/streets.bin (see provenance/data-sources.md); no download.",
+  "inputs": {
+    "data/region/streets.bin.gz": "ad7068cd16d38c866c90832bf596fc9f73c0bb9efe26b008ccb17a055d356e10",
+    "js/sf-outer-traffic.js": "0e1ed065ca1e14add566912c985528097c6ecf550b019b1750b9605c256afc53",
+    "js/sf-region-streets.js": "dab62b6320ac54d6282fa3e8c5e8f17cb83a78fa8b6093928abd2aaa5cff580c",
+    "data/region/parking-outer.bin.gz": "0a8db16cbe357c55f406f70f30bf42d99c4771ae8eca56106b4dc3bba9f81029",
+    "tools/outer-footprint.mjs": "cd8798696c3096b32337e272aa5816e86eda732f0d4e9db3fce6a68b8edb344f",
+    "ggWestCarFree": "94a8bcc3df89849e4abe2ffb068246284cf91dec719000fde9ab3ad8eba18531"
+  },
+  "rules": {
+    "carHalfWidth": 1.07,
+    "walkHalfWidth": 0.3,
+    "lateralStep": 0.1,
+    "footprintGrow": 0.08,
+    "footprintGrowLength": 0.15,
+    "stations": "car bands every 2 m from 7 m inside each end; walk every 0.25 m between the junction mouths (+1 m; 7 m at a bend); lanes every 0.25 m; moves every 0.25 m, every lane pair a car may use"
+  },
+  "counts": {
+    "links": 24534,
+    "carLinks": 24058,
+    "walkSides": 36429,
+    "movesChecked": 39542,
+    "movesForbidden": 670,
+    "movesForbiddenBy": {
+      "offCarriageway": 641,
+      "parked": 29,
+      "refitted": 925
+    },
+    "laneDrops": 165,
+    "laneDropsBy": {
+      "offCarriageway": 135,
+      "parked": 30
+    },
+    "laneShifts": {
+      "lanes": 308,
+      "histogramCm": {
+        "10": 8,
+        "20": 13,
+        "30": 6,
+        "40": 1,
+        "50": 3,
+        "60": 1,
+        "70": 3,
+        "80": 2,
+        "-20": 47,
+        "-70": 19,
+        "-10": 75,
+        "-40": 28,
+        "-80": 13,
+        "-30": 47,
+        "-60": 14,
+        "-50": 28
+      }
+    },
+    "suppressedStrips": 0,
+    "suppressedSpaces": 0,
+    "stopBars": 3798,
+    "stopBarsBy": {
+      "unmarked junction": 2542,
+      "signal (no heads)": 731,
+      "survey stop": 525
+    },
+    "liveKm": 2085.81,
+    "tilesBuilt": 93049
+  },
+  "outputs": {
+    "data/region/outer-paths.bin": {
+      "sha256": "99bc082b07bbb8c9a044a0c8b0e22789175c52f5268028aef607dc2ca867aca9",
+      "bytes": 438834
+    },
+    "data/region/outer-paths.bin.gz": {
+      "sha256": "9fb22ecb032568a2d20988a3ae3c8efbcf5e708ef528abf915a85b55a69b6c24",
+      "bytes": 181579
+    }
+  }
+}

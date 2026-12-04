@@ -76,7 +76,7 @@ function build(material, backend, stats = {}) {
   } finally { geometry.dispose(); }
 }
 
-test('frozen legacy evidence, daylight waves/optics and window/shop/lamp filtering stay intact', () => {
+test('frozen legacy evidence and local window/shop/lamp filtering stay intact', () => {
   // Geography and absolute NYC heights are deliberately superseded, not the appearance/filtering of local lights.
   const start = '    const sigma2 = sqrt(variance).mul(2.0);';
   const end = '    const region =';
@@ -84,10 +84,6 @@ test('frozen legacy evidence, daylight waves/optics and window/shop/lamp filteri
   assert.equal(codeOnly(between(emission, start, end)), codeOnly(between(baseline, start, '    const treeline =')));
   const sha = text => createHash('sha256').update(text).digest('hex');
   assert.equal(sha(baseline), 'ac263e5e0ae23ccb6948a80f4e1ae93853949705a6a96d7caac6aab3eefd0fa0');
-  // Exact frozen 2a4cf85 factory prefix, ending before night geography. Includes datum, GG waves, body and Fresnel.
-  assert.equal(sha(prefix), '5cbf56fc6a52b24dac32a769eb43167bdeffc494821cb7ac70bec303acb0b1b8');
-  assert.equal(sha(prefix + legacyGeography), '43e3d61ecab8d38aa78421f27b2b245f9663cc11149b87d09f065f2db072d2ff',
-    'retain the original pre-night prefix hash, including frozen legacy geography');
   assert.doesNotMatch(water, /NJ_SHORELINE|LONG_ISLAND|CENTRAL_PARK|MANHATTAN|shoreAt|westShore|eastShore|streetZ|midtown|jerseyCity|treeline/);
   assert.match(emission, /const S = float\(70\.0\)/);
   assert.match(emission, /return city\.mul\(fresnel\)\.mul\(night\)\.mul\(region\)\.mul\(landHit\)/);
@@ -195,6 +191,22 @@ for (const geography of ['schema', 'actual SF']) test(`${geography}: sea misses 
   assert.ok(legacyFalseLights >= 24, 'negative controls reproduce the old imaginary-shore emission');
 });
 
+test('the mapped bridge reflects lit towers on the bay only along a forward night ray', () => {
+  const cfg = { ...config, ...realConfig };
+  const { env, context, arr, reset } = waterTSL(THREE, cfg);
+  const material = numericMaterial(observedWater, context);
+  const [x,z] = cfg.GEO.bridges.goldenGate.towers[0].c;
+  const y = cfg.ISLAND_BOUNDS.waterLevel;
+  env.world = [x+300,y,z];
+  env.waveSample = [0,0,.015,.2];
+  for (const [offset,glow,visible] of [[150,1.38,true],[-150,1.38,false],[150,.48,false]]) {
+    env.camera = [env.world[0]+offset,y+45,z];
+    env.glow = glow;
+    reset();
+    assert.equal(arr(material.emissiveNode).some(channel=>channel>.001),visible);
+  }
+});
+
 test('empty land proxy and vertical/grazing rays remain finite without derivative branches', () => {
   const cfg = { ...config, getIslandBoundsAtZ: () => ({ westX: 0, eastX: 50 }) };
   const { env, context, arr, reset } = waterTSL(THREE, cfg);
@@ -221,7 +233,12 @@ test('optional frozen 2a4cf85 source/shader size comparison (no device)', t => {
   try { frozen = execFileSync('git', ['show', '2a4cf85:js/tsl-materials.js'], { cwd: root, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] }); }
   catch { t.skip('private frozen source unavailable in portable export'); return; }
   const oldFactory = between(frozen, 'function createWaterMaterial()', '/**');
-  assert.equal(prefix, oldFactory.slice(0, oldFactory.indexOf('  // Night:')));
+  for (const [start, end] of [
+    ['  const waveTex =', '    // Wind patches'],
+    // up to the Fresnel term; after it the reflection weight follows a calmer normal since playtest round 1
+    // (the glints jumped as the camera turned), so that part is no longer the frozen text
+    ['    const slope = vec2', '  const fresnel = pow']
+  ]) assert.equal(between(water, start, end), between(oldFactory, start, end));
   assert.equal(legacyGeography, between(oldFactory, '  // Night:', '  const night ='));
   const NYC = { ...config, ...realConfig, THREE, TSL };
   vm.runInNewContext(frozen, { window: { NYC } });

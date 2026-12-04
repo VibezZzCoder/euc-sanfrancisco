@@ -9,8 +9,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 const root = path.resolve(import.meta.dirname, '..');
-export const CORE_DATA = Object.freeze(['terrain-core.bin', 'buildings-core.bin', 'groundmask-core.bin']);
-export const TIER_DATA = Object.freeze(['light-terrain.bin']);
+export const CORE_DATA = Object.freeze(['terrain-core.bin', 'buildings-core.bin', 'groundmask-core.bin', 'street-surfaces.bin']);
+export const TIER_DATA = Object.freeze(['light-terrain.bin', 'patches/twin-peaks.bin', 'patches/ocean-highway.bin', 'patches/ocean-profile.bin', 'patches/ocean-ground.bin', 'patches/gg-woodland.bin', 'patches/gg-west.bin', 'patches/hills-fit.bin', 'patches/hills-paving.bin', 'patches/presidio-shelf.bin', 'patches/palace.bin', 'parking-core.bin', 'overhead-full.bin', 'overhead-light.bin', 'patches/golden-gate-south.bin', 'patches/golden-gate-marin.bin', 'patches/golden-gate-flank.bin']);
 
 export async function runtimeBinaries(base = root) {
   const region = (await fs.readdir(path.join(base, 'data/region'))).filter(name => name.endsWith('.bin')).sort();
@@ -19,7 +19,7 @@ export async function runtimeBinaries(base = root) {
 
 export async function compressedOrphans(base = root, expected) {
   const wanted = new Set(expected.map(name => `${name}.gz`)), orphans = [];
-  for (const directory of ['data', 'data/region']) {
+  for (const directory of ['data', 'data/region', 'data/patches']) {
     for (const name of await fs.readdir(path.join(base, directory))) {
       const file = `${directory}/${name}`;
       if (name.endsWith('.gz') && !wanted.has(file)) orphans.push(file);

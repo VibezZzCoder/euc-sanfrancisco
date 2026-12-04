@@ -113,10 +113,26 @@ function sourceSnapshot(city) {
   };
   for (const top of city.ride.tops) {
     if (top.packedTops !== true) { consider(top); continue; }
-    // Packed draped facets: test the height first, materialize only candidates (same record values).
+    // Packed draped facets: test the height and the facet's box first (read straight from the batch arrays, the same
+    // numbers record(i) copies), materialize only candidates (same record values, same order). `top.top[i]` is a
+    // Proxy read: over the whole city's packed facets it cost 0.4 s of start-up.
     if (top.template.replacesTerrain !== true) continue;
+    const { pos, ids } = top, height = typeof top.topAt === 'function' ? i => top.topAt(i) : i => top.top[i];
+    if (!pos || !ids || typeof top.countAt !== 'function') {
+      for (let i = 0; i < top.length; i++) {
+        if (top.top[i] >= un.sourceHeight.min && top.top[i] <= un.sourceHeight.max) consider(top.record(i));
+      }
+      continue;
+    }
     for (let i = 0; i < top.length; i++) {
-      if (top.top[i] >= un.sourceHeight.min && top.top[i] <= un.sourceHeight.max) consider(top.record(i));
+      const y = height(i);
+      if (!(y >= un.sourceHeight.min && y <= un.sourceHeight.max)) continue;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let k = 0, n = top.countAt(i); k < n; k++) {
+        const v = ids[i * 4 + k] * 3, x = pos[v], z = pos[v + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x; if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      if (minX <= box.maxX && maxX >= box.minX && minZ <= box.maxZ && maxZ >= box.minZ) consider(top.record(i));
     }
   }
   return new SfTerrainSampler({ city: null, ride: null, grade: null, terrain: city.Terrain, data: city.DATA,
@@ -255,6 +271,14 @@ export function buildSFSkateparks(scene, city = window.NYC) {
     // Judged in SF's bright daylight pipeline: keep the court darker than the
     // concrete riding faces so low banks/rollers remain legible at gameplay scale.
     const material = createSkateparkMaterial('court');
+    // Night look (cityUniforms.uLookPlaces; 0 in Current and by day): at blue hour only, UN Plaza's court moves 20%
+    // toward the grey of equal luminance, so the strong blue dusk light does not read as an electric-blue floor.
+    const looks = city.cityUniforms, TSLn = city.TSL;
+    if (spec.id === 'un-plaza' && looks?.uLookPlaces && TSLn && material.colorNode) {
+      const base = material.colorNode, grey = TSLn.dot(base, TSLn.vec3(.2126, .7152, .0722));
+      const blueHour = looks.uStreetSky.x.sub(looks.uStreetSky.z);
+      material.colorNode = TSLn.mix(base, TSLn.vec3(grey), blueHour.mul(looks.uLookPlaces).mul(.2));
+    }
     const addFloor = (floor, suffix) => {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(floor.positions, 3)); geometry.setIndex(new THREE.BufferAttribute(floor.indices, 1));

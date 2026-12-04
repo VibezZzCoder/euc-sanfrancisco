@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from '../vendor/three/build/three.webgpu.js';
 import * as TSL from '../vendor/three/build/three.tsl.js';
+import { regionLighting } from './helpers/region-lighting.mjs';
 
 const read = name => readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
 function build({ absent = false, disabled = false } = {}) {
   const Terrain = { loaded: true, originX: 0, originZ: 0, w: 3, h: 3, cell: 2, waterLevel: -10,
-    patches: [{ rect: true, x0: 24, z0: 24, nx: 3, nz: 3, step: 2, h: new Float32Array(9).fill(2) }] };
+    patches: [] }; // A fine-patch seam intentionally stays at stride 1 and cannot exercise cache switching.
   const C = { x0: -16, z0: -16, x1: 48, z1: 48, step: 8, w: 9, h: 9,
     heights: Float32Array.from({ length: 81 }, (_, i) => 2 + (i % 9) * 0.5 + Math.floor(i / 9) * 0.2),
     tiles: [{ x: -16, z: -16, w: 9, h: 9, size: 64 }] };
@@ -19,7 +20,7 @@ function build({ absent = false, disabled = false } = {}) {
     buildings: [{ header: { originX: 0, originZ: 0 }, records: new Int32Array([100, 100, 100, 200, 40, 60, 5000]) }],
     trees: new Float32Array([20, 2, 20, 10]) };
   const window = { NYC: { THREE, TSL, Terrain, DATA: absent ? {} : { fullRegion: data },
-    cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } } };
+    ...regionLighting(TSL) } };
   new Function('window', read('sf-ride-geometry'))(window);
   new Function('window', 'location', read('region'))(window, { search: disabled ? '?region=0' : '' });
   const scene = new THREE.Scene(), region = window.NYC.buildSFRegion(scene);

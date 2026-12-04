@@ -7,10 +7,10 @@ const { bloom } = window.NYC.PostFX;
 // Exposure and white balance belong to the camera, independently of the physical lighting presets.
 // Keep exposure restrained for ACES; stronger bloom stays selective so midtones retain their contrast.
 const LOOKS = {
-  golden:   { exposure: 1.04, contrast: 1.12, saturation: 1.08, balance: [1.045, 1.00, 0.955], bloom: 0.24, threshold: 1.20 },
+  golden:   { exposure: 1.04, contrast: 1.12, saturation: 1.08, balance: [1.045, 1.00, 0.955], bloom: 0.13, threshold: 1.45 },
   midday:   { exposure: 1.00, contrast: 1.10, saturation: 1.06, balance: [1.015, 1.00, 0.985], bloom: 0.18, threshold: 1.35 },
-  twilight: { exposure: 1.06, contrast: 1.10, saturation: 1.08, balance: [1.025, 0.995, 1.015], bloom: 0.28, threshold: 1.05 },
-  midnight: { exposure: 1.04, contrast: 1.08, saturation: 1.06, balance: [0.985, 1.00, 1.035], bloom: 0.30, threshold: 1.00 }
+  twilight: { exposure: 1.06, contrast: 1.04, saturation: 1.08, balance: [1.025, 0.995, 1.015], bloom: 0.15, threshold: 1.30 },
+  midnight: { exposure: 1.04, contrast: 0.80, saturation: 1.02, balance: [0.985, 1.00, 1.035], bloom: 0.19, threshold: 1.15 }
 };
 
 // Optional effect ownership adapted from euc-newyork@4a88f17 (MIT, VibezZzCoder).
@@ -21,6 +21,10 @@ function createPostProcessing(renderer, sceneColor, reflections, depth, camera, 
   // RenderPipeline performs ACES and the output color-space conversion exactly once, after this graph.
   renderer.toneMappingExposure = 1.0;
 
+  const skyFill = window.NYC.cityUniforms.uStreetSky.y;
+  // Comparison switch for the owner (night2): ?nightlift=1 puts back the toe lift removed in 31c8d1d, exactly as it
+  // was. A uniform read once at start (0 by default), so the shader is the same either way and nothing compiles later.
+  const nightLift = uniform(/[?&]nightlift=1(&|$)/.test(globalThis.location?.search ?? '') ? 1 : 0);
   const exposure = uniform(1.0);
   const contrast = uniform(1.0);
   const saturation = uniform(1.0);
@@ -40,6 +44,11 @@ function createPostProcessing(renderer, sceneColor, reflections, depth, camera, 
       const eye = cameraWorld.mul(vec4(0, 0, 0, 1)).xyz;
       // Surface fog uses the resolved opaque depth; the sky only receives horizon haze.
       If(isBackgroundDepth(depth.r).not(), () => {
+        // No toe lift by default: an additive blue added to every dark pixel within 150 m turned
+        // wet streets at dusk and night into a pale milky sheet (owner play 2026-11-30). ?nightlift=1 restores it.
+        const local = float(1).sub(smoothstep(65,150,length(view)));
+        const value = dot(color,vec3(.2126,.7152,.0722));
+        color.addAssign(vec3(.70,.88,1.18).mul(skyFill).mul(nightLift).mul(local).mul(float(1).sub(smoothstep(.025,.18,value))));
         const atmosphere = lighting.createAerialFogNode(world, eye);
         color.assign(mix(color, atmosphere.color, atmosphere.amount));
       }).Else(() => {
@@ -86,10 +95,11 @@ function createPostProcessing(renderer, sceneColor, reflections, depth, camera, 
     return vec4(color.mul(vignette), 1.0);
   })();
 
-  function applyPreset(id) {
+  // `night`: the night look's values for this hour (js/night-look.js), or null for today's grade.
+  function applyPreset(id, night = null) {
     const look = LOOKS[id] || LOOKS.golden;
     exposure.value = look.exposure;
-    contrast.value = look.contrast;
+    contrast.value = night ? night.contrast : look.contrast;
     saturation.value = look.saturation;
     balance.value.set(...look.balance);
     if (bloomPass) {

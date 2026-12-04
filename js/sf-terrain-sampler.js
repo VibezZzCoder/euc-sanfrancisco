@@ -602,6 +602,9 @@ export class SfTerrainSampler {
     this.terrain = terrain; this.data = data; this.grade = grade;
     this.waterAt = waterAt; this.offLimitsAt = offLimitsAt; this.supportReach = supportReach;
     this.waterLevel = terrain?.waterLevel ?? data?.fullRegion?.manifest?.waterLevel ?? 0;
+    this.marinaBanks = city?.SFSouthBeach?.marinaBanks;
+    this.presidioBank = (data?.fullRegion??data?.lightTerrain)?.presidioBank;
+    this.pacificBanks = city?.pacificBanks;
     this.coreMask = data?.groundMask;
     const region = data?.fullRegion;
     this.regionMask = region ? { header: region.manifest.mask, mask: region.mask } : data?.lightTerrain?.mask ?? null;
@@ -610,6 +613,9 @@ export class SfTerrainSampler {
       const { header: h, q } = data.terrain;
       this.fields.push(fieldOf({ ...h, heights: Float32Array.from(q, n => h.minH + n * h.scale) }));
     }
+    // Inland lakes: a ground source may answer a water level for its own points (the Palace lagoon's
+    // patch; western Golden Gate Park's lakes on the shared 8 m grid). The first one that answers wins.
+    this.inlandLakes = this.fields.filter(f => f.source.waterLevelAt);
     this.fieldIndex = new SparseIndex(this.fields, 256);
     const seenBodies = new WeakSet(), counts = { ignoredBodies: 0, duplicateBodies: 0 };
     const boxSources = []; this.prisms = [];
@@ -733,7 +739,34 @@ export class SfTerrainSampler {
     return p.contactPieces = pieces;
   }
   findPlacementTarget(request) { return findPlacementTarget(this, request); }
-  findRecoveryTarget(request, canPlace) { return findRecoveryTarget(this, request, canPlace); }
+  findRecoveryTarget(request, canPlace) {
+    const p = request.fallen;
+    if(this.presidioBank && p && this.needsWaterRecovery(p.x,p.z,p.y)){
+      const bank=this.presidioBank(p.x,p.z);
+      if(bank){
+        bank.y=this.sampleGround(bank.x,bank.z,this._probe,Infinity).height;
+        return findRecoveryTarget(this,{...request,safePoints:[bank,...(request.safePoints??[])]},canPlace);
+      }
+    }
+    if ((this.marinaBanks || this.pacificBanks) && p && this.needsWaterRecovery(p.x, p.z, p.y)) {
+      const banks = this.pacificBanks?.(p.x,p.z) ?? [];
+      if(!banks.length && this.marinaBanks)banks.push(...this.marinaBanks(p.x,p.z));
+      if (banks.length) {
+        for (const bank of banks) bank.y = this.cityGround(bank.x, bank.z, this._probe, Infinity).height;
+        return findRecoveryTarget(this, { ...request, safePoints: [...banks, ...(request.safePoints ?? [])] }, canPlace);
+      }
+    }
+    for(const f of p ? this.inlandLakes : []) {
+      if(!insideField(f,p.x,p.z) || !this.isWater(p.x,p.z,p.y))continue;
+      const near=f.source.bankAt?.(p.x,p.z);
+      if(!near)continue;
+      const [x,z]=near;
+      const g=this.sampleGround(x,z,{normal:{}},p.y+8);
+      const bank={x,z,y:g.height,headingY:Math.atan2(x-p.x,z-p.z)};
+      return findRecoveryTarget(this,{...request,safePoints:[bank,...(request.safePoints??[])]},canPlace);
+    }
+    return findRecoveryTarget(this,request,canPlace);
+  }
 
   /** NYC 7cf4ce7's exact selected-support contract. No venue bounds or slope
    * heuristic grants park behavior to inherited SF roads or another floor.
@@ -774,11 +807,23 @@ export class SfTerrainSampler {
     const kind = maskClass(this.coreMask, x, z) ?? maskClass(this.regionMask, x, z, true);
     if (kind === 'lawn' || kind === 'park' || kind === 'forest' || kind === 'cemetery') out.surface = 'grass';
     else if (kind === 'sand') out.surface = 'dirt'; else if (kind === 'rock') out.surface = 'gravel';
+    if (this.terrain?.parkPathAt?.(x,z)) out.surface = 'pavement';
+    if (out.support?.source.surfaceAt) out.surface = out.support.source.surfaceAt(x,z) ?? out.surface;
     // Core waterEdge is a material, not a water mask. Keep dry negative NAVD88
     // support when explicitly classified as land; do not confuse datum with depth.
     out.water = this.waterAt ? !!this.waterAt(x, z, out.height)
       : (!kind || kind === 'waterEdge' || kind === 'water') && out.height <= this.waterLevel + 0.05;
-    if (out.water) { out.height = this.waterLevel - 4; out.plane = null; }
+    const localLevel = out.support?.source.waterLevelAt?.(x,z,out.height);
+    if (localLevel != null) out.water = true;
+    // A street deck over water (Islais Creek): the deck's support, else the water as everywhere else.
+    if (out.water && this.data?.fullRegion?.streets?.applyDeck?.(x, z, out, referenceY)) {
+      out.water = false; out.offCourse = false; out.registered = true;
+    } else if (out.water) { out.height = (localLevel ?? this.waterLevel) - 4; out.plane = null; }
+    else if (out.plane) {
+      const streets=this.data?.fullRegion?.streets;
+      // referenceY: a body under a street deck keeps the level beneath (js/sf-street-decks.js).
+      if(streets)streets.apply(x,z,out,undefined,referenceY);
+    }
     let selected = null, selectedY = -Infinity, replacement = null, replacementY = -Infinity;
     let selectedId = -1, replacementId = -1;
     const store = this.topStore;
@@ -845,7 +890,14 @@ export class SfTerrainSampler {
   // Wheel-foot immersion, not height alone or an XZ-only ocean boundary. Airborne
   // travel over water stays physical until the foot is 25 cm below the waterline.
   needsWaterRecovery(x, z, referenceY) {
-    return Number.isFinite(referenceY) && referenceY <= this.waterLevel - 0.25
+    let level=this.waterLevel;
+    for(const f of this.inlandLakes) {
+      if(!insideField(f,x,z))continue;
+      sampleField(f,x,z,this._probe);
+      const local=f.source.waterLevelAt(x,z,this._probe.height);
+      if(local!=null){level=local;break;}
+    }
+    return Number.isFinite(referenceY) && referenceY <= level - 0.25
       && this.isWater(x, z, referenceY);
   }
   isOffLimits(x, z, referenceY = Infinity) {
@@ -1016,6 +1068,10 @@ export class SfTerrainSampler {
 
   /** Full upright OBB volume query; no public dense sampler.boxes dependency. */
   isVolumeClear(body) {
+    return this.isStaticVolumeClear(body) && !this.parkedVehicles?.blocks(body);
+  }
+
+  isStaticVolumeClear(body) {
     const { x, z, headingY: h, halfWidthMetres: hw, halfLengthMetres: hl, minY, maxY } = body;
     if (![x, z, h, hw, hl, minY, maxY].every(Number.isFinite) || hw <= 0 || hl <= 0 || maxY <= minY) return false;
     const c = Math.cos(h), s = Math.sin(h);
@@ -1068,8 +1124,10 @@ export class SfTerrainSampler {
     const length = Math.hypot(direction.x, direction.y, direction.z);
     if (!(length > 0) || !Number.isFinite(length) || !(maxDistance > 0) || !Number.isFinite(maxDistance)) return null;
     const d = { x: direction.x / length, y: direction.y / length, z: direction.z / length };
+    const parkedHit = this.parkedVehicles?.raycast(origin, d, maxDistance);
+    if (parkedHit != null) maxDistance = Math.min(maxDistance, parkedHit);
     this._candidates(origin, d, maxDistance, 0);
-    let hit = this.native.raycastPreparedBoxes(origin, d.x, d.y, d.z, maxDistance, true);
+    let hit = this.native.raycastPreparedBoxes(origin, d.x, d.y, d.z, maxDistance, true) ?? parkedHit ?? null;
     for (const id of this._prismIds) {
       const p = this.prismAt(id); if (p.occludes === false) continue;
       const a = prismIntervals(p, origin, d, maxDistance);
@@ -1112,6 +1170,7 @@ export class SfTerrainSampler {
     // API-only grade fallbacks have no exposed facet planes. Bounded local
     // subdivision still gives exact flat/linear floor and ceiling intersections.
     if (this.legacyGradeRays) for (let t = 0.5; t < limit; t += 0.5) events.push(t);
+    this.data?.fullRegion?.streets?.rayEvents(origin,d,limit,events);
     events.sort((a, b) => a - b);
     const probe = { normal: {} };
     const g0 = this.cityGround(origin.x, origin.z, probe, origin.y);

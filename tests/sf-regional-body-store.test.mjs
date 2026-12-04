@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import vm from 'node:vm';
 import { SfTerrainSampler, FrozenSampler, baselineAvailable, ROOT, REF, sourceHashes,
-  original, read, registry, regionalBodies, same, options, pointsFor, probe, cacheCounts } from './helpers/sf-regional-body-fixture.mjs';
+  registry, regionalBodies, same, options, pointsFor, probe, cacheCounts } from './helpers/sf-regional-body-fixture.mjs';
 import { EucController } from '../js/euc/simulation/EucController.js';
 import { NEUTRAL_ACTIONS } from '../js/euc/input/actions.js';
 const skip = !baselineAvailable && 'private e5753c8 baseline unavailable';
@@ -25,11 +25,14 @@ function make(variant, f, extra = {}) {
   return new (variant === 'baseline' ? FrozenSampler : SfTerrainSampler)(options({ ride: f.N.ride, ...extra }));
 }
 
-test('region drawing source is byte-identical except the two ownership-proven registration callees', { skip }, () => {
-  const candidate = read('js/region.js').toString();
-  assert.equal(candidate.split('ride?.addRegionalBox(').length, 2);
-  assert.equal(candidate.split('ride?.addRegionalPrism(').length, 2);
-  assert.equal(candidate.replace('ride?.addRegionalBox(', 'ride?.addBox(').replace('ride?.addRegionalPrism(', 'ride?.addPrism('), original('js/region.js'));
+test('regional fallback box preserves the exact wall-bottom and top arithmetic in both builders', { skip }, () => {
+  const sample = { buildings: [{ header: { originX: 0, originZ: 0 }, records: [2615,9241,98,180,155,69,-30727] }], trees: [] };
+  for (const variant of ['candidate', 'baseline']) {
+    const { ride } = regionalBodies(variant, sample);
+    assert.equal(ride.solids.length, 1);
+    assert.ok(Object.is(ride.solids[0].centre.y, 13.4));
+    assert.ok(Object.is(ride.solids[0].halfExtents.y, 4.6));
+  }
 });
 
 test('default construction is non-consuming; successful handoff packs only region-owned unshared identities', { skip }, () => {

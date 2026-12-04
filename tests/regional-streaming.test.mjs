@@ -66,31 +66,11 @@ function same(a, b) {
   for (const key of ['boundingSphere', 'boundingBox', 'groups', 'drawRange']) assert.deepEqual(b[key], a[key], key);
 }
 
-baselineTest('regional streaming: pinned loader, exact normals and non-terrain actors remain unchanged outside the shared collar repair', () => {
-  assert.equal(hash(before), '84769163b43edc90e5cc2640154e62ebfe1b29b041c25b3ecf2302954b6a6907');
-  // Undo only exact reviewed paint-hook edits, alongside the scoped tree/material edits.
-  // Never remove the whole road builder: its sampling, UVs and ownership remain guarded.
-  let guarded = withoutGroundEdgeEdits(withoutRegionalTreeEdits(after));
-  const undo = (current, original) => {
-    assert.equal(guarded.split(current).length, 2, 'unique exact paint-hook fixture');
-    guarded = guarded.replace(current, original);
-  };
-  undo('function buildSFRegion(scene, { paintIntervals = null } = {}) {', 'function buildSFRegion(scene) {');
-  undo(`      // Authored former-street pavement suppresses only its dashed paint. Source
-      // linework, ground, vehicle routes and UV distance elsewhere stay unchanged.
-      const intervals=paintIntervals?paintIntervals(ax,az,dx,dz,i*length/n,(i+1)*length/n):[[i*length/n,(i+1)*length/n]];
-      for(const [a,b]of intervals){
-      const x=ax+dx*(a+b)/2,z=az+dz*(a+b)/2;`,
-  '      const a=i*length/n,b=(i+1)*length/n,x=ax+dx*(a+b)/2,z=az+dz*(a+b)/2;');
-  undo('      }\n      }\n    }\n  }\n  const roadMeshes=[];', '      }\n    }\n  }\n  const roadMeshes=[];');
-  // Reviewed 4c44b7f edit: bounded transient-error retry for the manifest (data-loader fetchWithRetry).
-  undo("await (window.NYC.fetchWithRetry || fetch)('data/region/manifest.json')", "await fetch('data/region/manifest.json')");
-  // Core/city installation, collar clipping and boundary LOD now intentionally differ. Keep exact guards on the
-  // unchanged decoder, normal arithmetic and actors/paint instead of asserting the old broken hard handoff.
-  for(const [start,end] of [['function decodeRegionRLE','function installRegionTerrain'],
-    [normalStart,'function buildSFRegion('],['  // Dashed centre paint','  let last=']])
-    assert.equal(section(guarded,start,end),section(before,start,end));
-});
+// Retired 2026-11-29: a comparison of js/region.js as text with a pinned checkpoint (a hash of the old file, then
+// a list of string edits to undo). Its helper stopped matching before the city rework began, and the rework changes
+// this file on purpose (site exclusions, house fronts, streets). The behaviour it stood for is covered by the
+// geometry comparisons below (every committed tile and stride against fc9826b's outputs) and by
+// tests/region-runtime.test.cjs.
 
 baselineTest('regional streaming: all committed tile/stride outputs, clipping, skirts and seam endpoints match fc9826b', t => {
   const a = factory(before), b = factory(after), digest = createHash('sha256');
@@ -140,6 +120,22 @@ baselineTest('regional streaming: many disjoint/boundary cuts and workspace grow
   x.dispose(); y.dispose();
 });
 
+test('regional streaming: no skirt segment inside a fine patch (Twin Peaks wedge); segments on or across its border stay', () => {
+  const g = { x0: 0, z0: 0, x1: 64, z1: 64, step: 8, w: 9, h: 9, heights: Float32Array.from({ length: 81 }, (_, i) => 10 + (i % 9) * .5) };
+  const tile = { x: 0, z: 0, w: 9, h: 9, size: 64 }, outside = { x0: -10, z0: -10, x1: -5, z1: -5 };
+  const patch = { x0: -16, z0: -16, x1: 32, z1: 80 };
+  const plain = factory(after, g, outside, [outside, patch])(g, tile, 1, false);
+  const fine = factory(after, g, outside, [outside, { ...patch, skirtless: true }])(g, tile, 1, false);
+  // West edge (8 segments) is inside; north and south edges lose the 4 segments each with both ends at x <= 32.
+  assert.equal(plain.index.count - fine.index.count, 16 * 2 * 3);
+  // A patch border on the tile edge keeps its skirt: same cut ending at x = 0 changes nothing.
+  const edge = { x0: -16, z0: -16, x1: 0, z1: 80 };
+  const a = factory(after, g, outside, [outside, edge])(g, tile, 1, false);
+  const b = factory(after, g, outside, [outside, { ...edge, skirtless: true }])(g, tile, 1, false);
+  assert.equal(a.index.count, b.index.count);
+  for (const geo of [plain, fine, a, b]) geo.dispose();
+});
+
 test('regional streaming: cold Twin Peaks workspace/output ownership is bounded per tile, with no construction buffers in cache', t => {
   const tiles = C.tiles.filter(tile => Math.hypot(-4010.9382626983847 - tile.x - tile.size / 2, 3876.6073298332144 - tile.z - tile.size / 2) < 1600);
   let allocated = 0, maxWorkspace = 0, output = 0;
@@ -168,7 +164,7 @@ function fixture(source, three = THREE) {
   const data = { city, horizon, mask: new Uint8Array(256), roads: new Float32Array(), buildings: [], trees: new Float32Array(),
     manifest: { mask: { originX: -16, originZ: -16, w: 16, h: 16 }, waterLevel: -10,
       ferries: [{ name: 'CPU ferry', speed: 4, pts: [[-16, -16], [48, 48]] }], cargo: [[200, 200]] } };
-  const window = { NYC: { THREE: three, TSL, Terrain: terrain, DATA: { fullRegion: data }, cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } } };
+  const window = { NYC: { THREE: three, TSL, Terrain: terrain, DATA: { fullRegion: data }, parkLawnAlbedo: () => TSL.vec3(.1), streetSkyResponse() {}, cityUniforms: { uInteriorGlow: TSL.uniform(1), uTime: TSL.uniform(0) } } };
   new Function('window', 'location', source)(window, { search: '' });
   const scene = new THREE.Scene(), region = window.NYC.buildSFRegion(scene);
   return { scene, region, data };

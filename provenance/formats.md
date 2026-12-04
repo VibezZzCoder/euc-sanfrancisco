@@ -21,6 +21,22 @@ All binary outputs of the pipeline use one container, written by `writeBin` and 
 bytes (`tools/compress-data.mjs`; `--check` verifies exact inflation). Generated URLs still name `X.bin`; the loader
 fetches `X.bin.gz` and inflates it with `DecompressionStream` unless the host already decoded it (gzip-magic sniff).
 
+## `data/street-surfaces.bin`: core street edges (`sf-street-surfaces`, version 1)
+
+`street-surfaces.bin` contains SFB1 header fields `runs` (triples: start index in the original core mask,
+length, material class), `lawns` (inset lawn outlines indexed by original curb island), `verges` (Mission
+Bay sidewalk outlines), and `pinched` (road link indices with a building face within 2.7 m). Derived from
+the committed DataSF street, curb and park geometry. Rebuild or verify with `python tools/build-core-street-surfaces.py
+[--check]` (NumPy, Pillow and Shapely 2). The 4.2 m park-side walk and 2.4 m Mission Bay verges are
+estimates; the underlying terrain and its heights are unchanged.
+
+The payload is little-endian signed 16-bit triples: meter X and Z in decimetres,
+then yaw in degrees. Source: [SFMTA parking meters, DataSF 8vzz-qzz9](https://data.sfgov.org/d/8vzz-qzz9),
+PDDL, snapshot 2026-11-07. Pass the offline GeoJSON with `--meters PATH`.
+The bake uses active (`M`) on-street single-space posts only, matches their street names,
+rejects alley, narrow-road and junction sites, fits the points to the game's curb
+outline, and samples the resulting sites at a minimum spacing of 10 m.
+
 ## `data/terrain-<box>.bin`: height field (`format: "sf-terrain"`, version 1)
 
 **Header fields**
@@ -140,3 +156,67 @@ Float32 visual-only256m horizon heights, a bounded Float32 subset of source road
 arrival consumer, and the exact original4m ground classes encoded per row (Uint32 row offsets, Uint16 exclusive
 column ends, Uint8 class values). Core data stays separate. The horizon is never installed as physical support.
 The runtime validates grid dimensions, layout ownership, row coverage/class ranges and metadata before installation.
+
+### Regional house kit (Full world)
+
+`data/region/house-fronts.bin` is an SFB1 companion to the committed regional building boxes, in exactly `manifest.buildings.files` / record order. Width, depth, yaw, lowest ground and median roof already live in those boxes. Version 3 has a fixed 24-byte record per original box, followed by a packed table of frontage units:
+
+|Offset|Field|
+|---|---|
+|0–3|Four bytes: neighbourhood (1-based `PLACE_DATA.neighborhoods`, 0 outside), facade family, inferred street side (+z, +x, −z, −x in original box coordinates), corner side (0 none, 1 right, 3 left)|
+|4–11|Four signed little-endian int16 ground heights in decimetres relative to source base, in street-facing order: rear left/right, front left/right. These sample the regional USGS terrain.|
+|12–19|Four unsigned little-endian int16s: assessor construction year, lot width in centimetres (zero if unavailable or outside 3.5–24 m), peak above median in decimetres, stable palette seed. Zero year means unknown.|
+|20–23|Little-endian uint32 index into the four-byte unit table. Primary units in face order, then units on the adjacent street face if present.|
+
+Each unit holds two little-endian words. Low 13 bits give the door and garage threshold respectively (2 cm ticks, biased by 1024, relative to the drawn foundation). Door bit 15 marks an exposed unit and bits 13–14 are the low two shop-label bits; garage bits 15, 14, 13 indicate mirrored ground layout, reserved lettering, and the third label bit. A closed unit uses the side/rear panels (window openings only). The two axes sample the near DEM triangle separately via `entranceGroundAt(x,z)` in the baker; horizontal sills step at the unit boundary. The original source ordinal is allocated before any exclusion; never index these tables with a surviving instance index. Pure cultural/institutional/educational use (positive `cie` and no residential units, retail, PDR, MIPS, visitor or medical use) selects the civic family. Its label does not identify a particular institution.
+
+**Integration:** pass `loadHouseCity(fetchBin, city.loadSFRegion, [mastRule, peakRule])` at the Full call in `js/main.js`. Each synchronous predicate receives `{sourceOrdinal,x,z,w,d,rot,base,height,corners}` (`corners`: four `{x,z}` world positions in perimeter order; metres and radians). `loadSFRegion` calls `decodeBuildingTiles` before any omission. Returning true skips the tuple for both the mesh and registered physics. The source arrays are immutable. Do not compact them again in either site module. In `tools/build-house-fronts.mjs`, `entranceGroundAt(x,z)` is the single ground-height seam: prefer the street owner's sidewalk surface if it covers this projected point, otherwise retain the near DEM triangle. Rebake the kit after integrating that surface.
+
+`house-quads.bin` contains sparse 12-byte records: uint32 ordinal, then four XY pairs (signed int8 from −127 to 127, scaled by half the local box width and depth). These surveyed, tapered quadrilaterals have registered prisms, the same centimetre-rounded corner offsets as the drawn near wall, and a 200–360 m transition to the original box. Only surveyed quadrilaterals with unambiguous matching base/roof and box extents, no holes and 75–94% box coverage enter this set. Other footprints retain the source box decomposition; a complex or perforated building is not reconstructed from its parcel.
+
+`tools/build-house-fronts.mjs` streams the seven DataSF layers below (snapshot 2026-11-28) from `data/raw/datasf` or `$GEO_RAW/datasf`; `--check` verifies both outputs and their gzips byte-for-byte. Land use is spatially joined at the box centre, choosing the smallest containing record. The assessment key is the footprint's `mblr` without `SF`, falling back to the containing parcel's `blklot`/`mapblklot`; leading zeroes are significant. Conflicting nonzero years on a key are unknown. Commercial use and construction date are evidence for a family, not a survey of an individual shop or style. Frontage is the chord through the lot measured across the wall, not an inferred driveway.
+
+Rebuild and verify from this checkout:
+
+```sh
+node tools/build-house-fronts.mjs --write --check
+```
+
+`--write --check` computes the output once, writes both binaries and their gzips and checks
+that the installed bytes equal those computed. `--check` alone independently recomputes all four
+and rejects stale files without writing. The fronts header’s `inputSHA256` hashes sorted logical
+path / SHA-256 pairs: the seven raw GeoJSON byte streams, regional manifest, all regional building
+and city height tiles, region mask, `js/sf-places.js`, `tools/frame.json`, `tools/geo-base.mjs` and
+the baker itself. It has no expiry time: validity ends when an input changes. At the sidewalk
+merge, load the street surface files via the baker’s `read(relativePath)` and fingerprint any
+additional imported height helper in the dependency list. The bake cannot detect inputs that
+are used outside those paths. The facade atlas is generated separately and is not a sidewalk input.
+
+|DataSF resource|SHA-256 of streamed city GeoJSON|
+|---|---|
+|[Named streets](https://data.sf.gov/d/3psu-pn9h)|`c5751123a393ae2ec06b9364341079a02072e70be8f58d3c56c1cc90162c2c0a`|
+|[Kerb lines](https://data.sf.gov/d/emxt-b6yg)|`4277081e7fad15cbdd74f0b07a5e3c87946b3b0a83b30312ef9695df543fd7a1`|
+|[Land use](https://data.sf.gov/d/c5ge-t6pj)|`4bffda13fad988b4bbb71527c0b6955fe2e185490c1af21d7a191538de7c73f2`|
+|[Building footprints](https://data.sf.gov/d/ynuv-fyni)|`76b8d992e98975e930f7db4e39e3665c32fac20a8ab5eae94057f94253d64837`|
+|[Analysis neighbourhoods](https://data.sf.gov/d/j2bu-swwd)|`cfb7e11f2042b0a01efdceafa3e754c8a6b7521063cd3bac342a64ac5947c1d5`|
+|[Active parcels](https://data.sf.gov/d/acdm-wktn)|`28606ee0278f22664bec1d56fee600c9370bc26ac6edf5e531a167cf79210567`|
+|[2025 closed assessor roll](https://data.sf.gov/d/wv5m-vpq2)|`41b80c5747ab1d9a5125a1ef2d90277008531a38137d3a62006b8b4f1e8cfe2d`|
+
+`house-atlas.bin` is a 1024² RGBA8 linear mask, painted by `tools/build-house-atlas.py` (Pillow; `--check` regenerates and compares). Channels mix wall paint, secondary trim, window glazing and neutral masonry. Each 128² tile depicts an upper or ground storey. The authored art is original; no photographic imagery is shipped. All three files use the standard `.bin.gz` delivery path. Light world loads none of them.
+
+### Street integration switch (off in the merged housing candidate)
+
+`js/sf-house-street-config.js::useHouseSidewalks` is shared by the Full loader and the baker.
+After the outer streets merge, set it to `true` and run the frontage command above. Full resolves
+`streets.bin` once before building filtering predicates; the streets constructor must reuse the
+returned `houseStreetGraph`. Only surviving source ordinals in its `walkBuildings` set register a
+walk face. Peaks and the graph’s `excludedBuildings` use the same predicate hook. Leave the Light
+loader alone. No street graph is requested, and no sidewalk datum has been baked, with the switch off.
+
+The bake fingerprints the switch/Peaks exclusion list and its sidewalk helper. When switched on it
+also fingerprints the actual street graph (including both ID lists), both fine elevation grids, the
+core and Twin Peaks DEM, core ground mask, native sampler, draping and street/site inputs. The
+unbound layer registers walk faces, Twin Peaks ownership and the core rim sampler before any tile
+is queried. An exposed axis probes outwards by 2, 12, then 32 cm for a sidewalk before falling back
+to the sampler at the face. The integration pass must still compare the resulting heights against the
+running streets build and review the long doorless rows using its actual sidewalk side.

@@ -34,6 +34,44 @@ function fallIntoWater(s, c) {
   assert.fail('native riding did not reach submerged water');
 }
 
+test('raised inland water recovers to a checked bank without a recorded safe point', () => {
+  const field = { x0: 90, z0: 90, nx: 3, nz: 3, step: 10, rect: true,
+    h: [3,3,3, 3,1.64,3, 3,3,3],
+    waterLevelAt: (_x,_z,y) => y <= 1.82 ? 1.82 : null,
+    bankAt: () => [108,100] };
+  const sampler = world({ terrain: { patches: [field], waterLevel: -1.07 } });
+  assert.equal(sampler.needsWaterRecovery(100,100,1.6), false);
+  assert.equal(sampler.needsWaterRecovery(100,100,1.5), true);
+  const bank = sampler.findRecoveryTarget({fallen:{x:100,y:1.5,z:100}});
+  assert.equal(bank?.x,108);
+  assert.equal(bank.z,100);
+  assert.equal(sampler.isWater(bank.x,bank.z,bank.y),false);
+});
+
+test('two inland lake sources: each answers its own water, a silent source lets the next one answer', () => {
+  // Palace-style patch over x 90..110 (level 1.82, bank east), and a wide park grid (x 80..160) whose
+  // second lake at x 130..150 stands at 2.6 m; the park grid is silent over the first patch's water.
+  const palace = { x0: 90, z0: 90, nx: 3, nz: 3, step: 10, rect: true,
+    h: [3,3,3, 3,1.64,3, 3,3,3],
+    waterLevelAt: (_x,_z,y) => y <= 1.82 ? 1.82 : null,
+    bankAt: () => [108,100] };
+  const park = { x0: 80, z0: 80, nx: 9, nz: 5, step: 10, rect: true,
+    h: Array.from({ length: 45 }, (_, i) => { const x = 80 + (i % 9) * 10; return x >= 130 && x <= 150 && i > 8 && i < 36 ? 2.2 : 4; }),
+    waterLevelAt: (x,_z,y) => x > 125 && x < 155 && y <= 2.6 ? 2.6 : null,
+    bankAt: (x,z) => x > 125 ? [158,z] : null };
+  const sampler = world({ terrain: { patches: [palace, park], waterLevel: -1.07 } });
+  assert.equal(sampler.inlandLakes.length, 2);
+  // First lake: the palace patch answers (listed first), the park grid is not consulted.
+  assert.equal(sampler.needsWaterRecovery(100,100,1.5), true);
+  assert.equal(sampler.findRecoveryTarget({fallen:{x:100,y:1.5,z:100}})?.x, 108);
+  // Second lake: the palace patch does not cover it; the park answers its own, higher level.
+  assert.equal(sampler.needsWaterRecovery(140,100,2.5), false);
+  assert.equal(sampler.needsWaterRecovery(140,100,2.3), true);
+  const bank = sampler.findRecoveryTarget({fallen:{x:140,y:2.3,z:100}});
+  assert.equal(bank?.x, 158);
+  assert.equal(sampler.isWater(bank.x,bank.z,bank.y), false);
+});
+
 test('mask AND support elevation: wet bay, dry shore band, coarse regional water over raised ground, negative dry land', () => {
   for (const kind of ['waterEdge', 'water']) {
     const wet = world({ kind });

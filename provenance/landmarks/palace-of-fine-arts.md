@@ -18,6 +18,18 @@
 - Search results (pages not opened): https://demo2.parks.ca.gov/pages/1067/files/CHL_San%20Francisco_Palace%20of%20Fine%20Arts.pdf , https://sah-archipedia.org/buildings/CA-01-075-0036
 - OpenStreetMap via Overpass (way 288371295)
 
-## Model (P5)
+## Historical upstream model (P5)
 OSM's parts: rotunda drum and dome to 51 m, its 36 m piers, the two long curved bands as the pergola colonnade (columns every 4 m under a 3.5 m entablature). **Estimates:** stone and dome colours (from photographs), column spacing. **Not modelled:** the lagoon and the exhibition hall. Stands on the interim region ground (PLAN P5-1).
 > Retained upstream model/source notes; see [provenance scope](INDEX.md).
+
+## Current garden and architecture
+
+The eight open arches, shallow dome, paired columns and two pergolas use the landmark pin, the retained hall footprint and centre lines fitted to the DataSF SF16 buildings. The Full tier adds sculpted planter groups, attic panels and three rings of recessed coffers. Column spacing, sculpture, colours, hall bays and lighting are estimates from photographs. The reflected elevation is an approximation projected onto the lagoon, rather than a second rendering of the scene.
+
+The Full terrain patch is 145 × 201 samples at 2 m spacing from USGS `USGS_1M_10_x54y419_CA_SanFrancisco_B23.tif` (NAVD88 metres, public domain). Its header identifies the exact source SHA-256. The flat water returns are about 1.64 m; the water plane is set at 1.82 m so that it intersects the sloping bank. Light builds a coarse bowl without requesting the USGS patch. Both use the same public walks, architecture and bank recovery. The paths follow the water contour and the positions of Baker, Lyon and Marina streets; the garden boundary is fitted inside DataSF Recreation and Park property 111. Path widths, planting, the small planted island, furniture and the finish of the walks are estimates.
+
+The three approach mouths use the park side of the mapped Marina, Lyon and Baker sidewalk profiles. Both terrain grids grade the full paving width, with a four-metre planted transition beyond the last supporting triangle. Beyond 600 m, the rotunda and arm silhouettes and a 16 m ground grid replace the detailed grounds.
+
+Reproduce the patch with `node tools/dem-patch.mjs --rect -4208,-1784,-3920,-1384 --cell 2 --out data/patches/palace.bin`; append `--check` to compare bytes. `tools/compress-data.mjs --check` checks its delivery copy. Data sources and regional attribution also apply: [data sources](../data-sources.md).
+
+The two-tone finish follows reference 101 and details 003–005: burnt terracotta shafts, ochre-buff trim, shaded attic reliefs and a weathered pink-orange dome. The fixed garden planting frames the openings seen in 101 and 006. Species, heights and individual trunk positions are visual estimates; the Full trees reuse regional leaf cards and trunk registration. The lagoon reflects the preset sky and a simplified west-bank elevation; 008 is the nighttime reference.

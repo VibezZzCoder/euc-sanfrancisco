@@ -121,6 +121,7 @@ function buildTerrainMesh(scene) {
   const stageIdx = new TerrainScratchArray(Uint32Array, 8192, 524288);
   let changed = new Uint32Array(perTile * perTile * 2);
   let disposed = false;
+  let published = 0, page = null; // tile publications (coarse page selection version); static coarse page meshes
   let generatedChunks = 0, reusedChunks = 0;
 
   // Writes one chunk at its level into the arrays: (n + 1)^2 grid vertices, then a skirt along each edge
@@ -130,7 +131,7 @@ function buildTerrainMesh(scene) {
     const x0 = c.cx * CHUNK, z0 = c.cz * CHUNK;
     const base = pos.length / 3;
     const skirt = Math.max(2, step / 2);
-    const cuts = (window.NYC.GradeSeparation?.terrainCuts || []).filter(p =>
+    const cuts = [...(window.NYC.GradeSeparation?.terrainCuts || []), ...(window.NYC.sfStairs?.cuts || []), ...(window.NYC.siteTerrainCuts || [])].filter(p =>
       p.maxX >= T.originX + x0 && p.minX <= T.originX + x0 + CHUNK &&
       p.maxZ >= T.originZ + z0 && p.minZ <= T.originZ + z0 + CHUNK);
     const regular = ((n + 1) ** 2 + 4 * (n + 1)) * 3;
@@ -230,7 +231,7 @@ function buildTerrainMesh(scene) {
       mesh.matrixAutoUpdate = false;
       if (tiles.length) mesh.userData.sharesPipelineWith = tiles[0].mesh;
       group.add(mesh);
-      tiles.push({ mesh, members, key: '', ranges: null });
+      tiles.push({ mesh, members, key: '', ranges: null, tx, tz, coarseKey: null });
     }
   }
 
@@ -290,6 +291,7 @@ function buildTerrainMesh(scene) {
       tile.mesh.geometry = g;
       tile.ranges = ranges;
       tile.key = key;
+      published++;
       return true;
     } finally {
       chunkPos.reset(); chunkNrm.reset(); chunkIdx.reset();
@@ -382,6 +384,73 @@ function buildTerrainMesh(scene) {
     if (disposed) return;
     for (const tile of tiles) rebuildTile(tile, true);
     deferred.clear(); // every tile now draws its current selected levels
+    buildCoarsePage();
+  }
+
+  // Static coarse page (city-coreground, 2026-11-30). Every tile at its coarsest selectable levels (16 m, and 2 m for
+  // the collar seam chunks, which never coarsen) is built once, by rebuildTile itself, into shared 16-bit ground pages
+  // (sf-ground.js::addGroundPages). A chunk's geometry depends only on its own level, heights and cuts (skirts, not
+  // stitching, hide level changes), so a tile publishing exactly that key draws byte-identical triangles from the page.
+  // While it does, its own mesh refuses admission and the page draws it with the old per-tile sphere test; any finer
+  // tile keeps its own mesh, rebuild and upload exactly as before (a coarsened tile's own geometry is still built as
+  // the chunk-reuse source, but is never drawn, so never uploaded). The page is uploaded once; its CPU copy is then
+  // released by the residency owner (sfStaticGeometry). Built after the portal carve; without rebuild() (CPU fixtures)
+  // or without the page builder, tiles draw themselves as before.
+  const pageStats = { meshes: 0, vertices: 0, indices: 0, bytes: 0, buildMs: 0 };
+  function buildCoarsePage() {
+    const addGroundPages = window.NYC.addGroundPages;
+    // Full world only (orchestrator, 2026-11-29): on the phone world the page's 13 MB of GPU buffer would arrive at boot,
+    // before most tiles have been seen; Light keeps per-tile terrain.
+    if (!addGroundPages || !tiles.length || window.NYC.worldTier === 'light') return;
+    const started = performance.now(), generated = generatedChunks, reused = reusedChunks;
+    Object.assign(pageStats, { meshes: 0, vertices: 0, indices: 0, bytes: 0 });
+    if (page) for (const mesh of page) { group.remove(mesh); mesh.geometry.dispose(); }
+    // Build in page order (serpentine tile rows, as addGroundPages sorts) and flush each page as it fills: at most one
+    // page plus one tile of coarse geometry exists at a time (phone construction peak).
+    const LIMIT = 65536, order = tiles.map((tile, i) => ({ tile, i }))
+      .sort((a, b) => a.tile.tz - b.tile.tz || (a.tile.tz & 1 ? b.tile.tx - a.tile.tx : a.tile.tx - b.tile.tx));
+    const options = { enabled: tile => tile.key === tile.coarseKey, version: () => published,
+      geometryUserData: { sfStaticGeometry: true } }; // the lead is drawn whole by the warm-up frame: uploaded before the title
+    let cells = [], vertices = 0;
+    page = [];
+    const flush = () => {
+      if (cells.length) page.push(...addGroundPages(group, [{ name: 'TerrainTilePage', material, cells }], LIMIT, options));
+      cells = []; vertices = 0;
+    };
+    try {
+      for (const { tile, i } of order) {
+        // rebuild() has just built every tile with this same builder at its start-up levels, which are the coarse
+        // ones; copy that geometry (the page owns a copy, the tile keeps its own). Any other tile is built coarse here.
+        const key = tile.members.map(c => (c.seam ? 0 : LOD_STEPS.length - 1)).join('');
+        let g;
+        if (tile.key === key) {
+          g = new THREE.BufferGeometry();
+          for (const name of ['position', 'normal']) g.setAttribute(name, tile.mesh.geometry.attributes[name]);
+          g.setIndex(tile.mesh.geometry.index);
+          g.boundingSphere = tile.mesh.geometry.boundingSphere.clone();
+        } else {
+          const coarse = { mesh: { geometry: new THREE.BufferGeometry() }, key: '', ranges: null,
+            members: tile.members.map(c => ({ ...c, lod: c.seam ? 0 : LOD_STEPS.length - 1 })) };
+          rebuildTile(coarse, true);
+          g = coarse.mesh.geometry;
+        }
+        tile.coarseKey = key;
+        const n = g.attributes.position.count;
+        pageStats.vertices += n; pageStats.indices += g.index.count;
+        pageStats.bytes += g.attributes.position.array.byteLength * 2 + g.index.array.byteLength;
+        if (cells.length && vertices + n > LIMIT) flush();
+        cells.push({ geometry: g, ix: tile.tx, iz: tile.tz, order: i, owner: tile }); vertices += n;
+      }
+      flush();
+    } finally { generatedChunks = generated; reusedChunks = reused; }
+    for (const mesh of page) mesh.matrixAutoUpdate = false;
+    pageStats.meshes = page.length;
+    pageStats.buildMs = performance.now() - started;
+    for (const tile of tiles) {
+      tile.mesh.intersectsFrustum = function (frustum) {
+        return tile.key !== tile.coarseKey && THREE.Mesh.prototype.intersectsFrustum.call(this, frustum);
+      };
+    }
   }
 
   // Terminal CPU ownership only. The host's drained scene teardown owns geometry/material/texture disposal.
@@ -412,7 +481,8 @@ function buildTerrainMesh(scene) {
       generatedChunks,
       reusedChunks,
       constructionBytes: chunkPos.bytes + chunkNrm.bytes + chunkIdx.bytes + stagePos.bytes + stageNrm.bytes + stageIdx.bytes + (changed?.byteLength || 0),
-      reuseBytes: (heights?.byteLength || 0) + tiles.reduce((s, t) => s + (t.ranges?.byteLength || 0), 0)
+      reuseBytes: (heights?.byteLength || 0) + tiles.reduce((s, t) => s + (t.ranges?.byteLength || 0), 0),
+      coarsePage: { ...pageStats, tilesOnPage: page ? tiles.filter(t => t.key === t.coarseKey).length : 0 }
     })
   };
 }

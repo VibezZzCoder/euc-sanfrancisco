@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as THREE from '../vendor/three/build/three.webgpu.js';
 import { gitHistory } from './helpers/optional-source.mjs';
+import { withCurrentMarkings, currentRails } from './helpers/paint-layout.mjs';
 
 const root = new URL('../', import.meta.url);
 const source = readFileSync(new URL('js/road-paint.js', root), 'utf8');
@@ -25,7 +26,7 @@ function fixture(code, tier) {
     blockAt: (x, z) => Math.abs(z) > 9,
     GEO: { bikeways: [{ pts: [0, 0, 120, 0], cls: 2, side: 0, buffered: true }],
       rail: [{ pts: [-12, 2, 134, 7] }], transit: [{ kind: 'cablecar', pts: [-12, 2, 134, 7] }] },
-    createRoadPaintMaterial(palette) { N.palette = palette; return new THREE.MeshStandardNodeMaterial({
+    createRoadPaintMaterial(palette, compact) { N.palette = palette; N.compact = compact; return new THREE.MeshStandardNodeMaterial({
       transparent: true, depthWrite: false, vertexColors: !palette }); } };
   const from = { id: 0, signal: true }, to = { id: 1, signal: true };
   const edge = { from, to, sx: 0, sz: 0, dx: 1, dz: 0, rx: 0, rz: -1, len: 120.03125, half: 11,
@@ -34,6 +35,13 @@ function fixture(code, tier) {
   new Function('window', 'console', code)({ NYC: N }, { info() {} });
   const scene = new THREE.Scene(), mesh = N.buildRoadPaint(scene, { edges: [edge, back] });
   return { mesh, N, scene, dispose() { mesh.geometry.dispose(); mesh.material.dispose(); } };
+}
+
+// Light with `?vformats=0` (or no Float16Array): the palette layout, every value exact.
+function withQuery(search, fn) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { value: { search }, configurable: true });
+  try { return fn(); } finally { if (saved) Object.defineProperty(globalThis, 'location', saved); else delete globalThis.location; }
 }
 
 function compareGeometry(raw, compact) {
@@ -55,20 +63,62 @@ function compareGeometry(raw, compact) {
     color.set(p[id].slice(0, 3), i * 3);
   }
   same(a.attributes.paint.array, paint); same(a.attributes.color.array, color);
-  assert.equal(counts.size, 8, 'fixture includes every current road/bike/crosswalk/rail/cable-slot style');
+  assert.equal(counts.size, 7, 'fixture includes every current road/bike/crosswalk/rail/cable-slot style');
   assert.equal((paint.byteLength + color.byteLength) - encoded.byteLength, a.attributes.position.count * 16);
   assert.equal(compact.scene.children.length, 1); assert.equal(compact.mesh.renderOrder, -1);
   assert.equal(compact.mesh.receiveShadow, raw.mesh.receiveShadow);
   assert.equal(compact.mesh.material.depthWrite, false);
 }
 
+// Light's compact layout (road-paint.js::compactLightPaint): style ID exact in normal.w, distance exact in paintU,
+// normal within half an snorm16 step, side = native Float16 rounding of the original Float32 values.
+function compareCompact(raw, light) {
+  const a = raw.mesh.geometry, b = light.mesh.geometry, p = light.N.palette, count = a.attributes.position.count;
+  assert.equal(light.N.compact, true);
+  assert.deepEqual(Object.keys(b.attributes).sort(), ['normal', 'paintU', 'position', 'side']);
+  const n = b.attributes.normal, s = b.attributes.side, u = b.attributes.paintU;
+  assert.ok(n.array instanceof Int16Array && n.itemSize === 4 && n.normalized === true);
+  assert.ok(s.array instanceof Float16Array && s.itemSize === 2 && s.normalized === false);
+  assert.ok(u.array instanceof Float32Array && u.itemSize === 1);
+  same(a.attributes.position.array, b.attributes.position.array); same(a.index.array, b.index.array);
+  same(new Float16Array(a.attributes.side.array), s.array);
+  const counts = new Map(), paint = new Float32Array(count * 3), color = new Float32Array(count * 3);
+  let worstNormal = 0, worstSide = 0;
+  for (let v = 0; v < count; v++) {
+    const id = n.array[v * 4 + 3], decoded = Math.round((id / 32767) * 32767); // the shader's vertex-stage decode
+    assert.equal(decoded, id); assert.ok(id >= 0 && id < p.length);
+    counts.set(id, (counts.get(id) || 0) + 1);
+    for (let k = 0; k < 3; k++) worstNormal = Math.max(worstNormal, Math.abs(n.array[v * 4 + k] / 32767 - a.attributes.normal.array[v * 3 + k]));
+    for (let k = 0; k < 2; k++) { const r = a.attributes.side.array[v * 2 + k]; worstSide = Math.max(worstSide, Math.abs(s.array[v * 2 + k] - r) / Math.max(Math.abs(r), 2 ** -14)); }
+    paint[v * 3] = u.array[v]; paint[v * 3 + 1] = p[id][3]; paint[v * 3 + 2] = p[id][4]; color.set(p[id].slice(0, 3), v * 3);
+  }
+  same(a.attributes.paint.array, paint); same(a.attributes.color.array, color);
+  assert.ok(worstNormal <= 0.5 / 32767 + 1e-9, `normal ${worstNormal}`);
+  assert.ok(worstSide <= 2 ** -11, `side relative ${worstSide}`);
+  assert.equal(counts.size, 7, 'fixture includes every current road/bike/crosswalk/rail/cable-slot style');
+  const bytes = Object.values(b.attributes).reduce((t, x) => t + x.array.byteLength, 0) - b.attributes.position.array.byteLength;
+  assert.equal(bytes, count * 16, 'normal 8 + side 4 + distance 4 bytes a vertex (raw Full layout: 44)');
+  // bounds come from the uploaded side values; they differ from the raw ones only by the Float16 rounding x 15
+  const slack = 15 * 2 ** -11 * Math.max(...Array.from(a.attributes.side.array, Math.abs)) + 1e-6;
+  for (const k of ['x', 'y', 'z']) {
+    assert.ok(Math.abs(a.boundingBox.min[k] - b.boundingBox.min[k]) <= slack && Math.abs(a.boundingBox.max[k] - b.boundingBox.max[k]) <= slack);
+  }
+  assert.equal(light.mesh.renderOrder, -1); assert.equal(light.mesh.material.depthWrite, false);
+}
+
 test('every compact fixture vertex reconstructs original Float32 paint/color; geometry and order stay exact', () => {
-  const raw = fixture(source, 'full'), compact = fixture(source, 'light');
-  try { compareGeometry(raw, compact); } finally { raw.dispose(); compact.dispose(); }
+  const raw = fixture(source, 'full'), compact = withQuery('?vformats=0', () => fixture(source, 'light'));
+  try { assert.equal(compact.N.compact, false); compareGeometry(raw, compact); } finally { raw.dispose(); compact.dispose(); }
+});
+
+test('Light compact layout: style ID and distance exact, normal and side within their 16-bit rounding', { skip: typeof Float16Array === 'undefined' }, () => {
+  const raw = fixture(source, 'full'), light = fixture(source, 'light');
+  try { compareCompact(raw, light); } finally { raw.dispose(); light.dispose(); }
 });
 
 test('independent pre-change construction matches Full and decoded Light output', { skip: !baseline && history.skip }, () => {
-  const old = fixture(baseline, 'full'), raw = fixture(source, 'full'), compact = fixture(source, 'light');
+  const old = fixture(withCurrentMarkings(currentRails(baseline), source), 'full'), raw = fixture(source, 'full');
+  const compact = withQuery('?vformats=0', () => fixture(source, 'light'));
   try {
     for (const key of Object.keys(old.mesh.geometry.attributes)) same(old.mesh.geometry.attributes[key].array, raw.mesh.geometry.attributes[key].array);
     same(old.mesh.geometry.index.array, raw.mesh.geometry.index.array);

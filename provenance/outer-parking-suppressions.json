@@ -1,0 +1,13 @@
+{
+ "description": "Outer kerb parking suppressed for the outer traffic joint fit (tools/build-outer-paths.mjs). An input to the final parking bake (tools/build-outer-streetlife.mjs): a strip parks nowhere, a space is not placed.",
+ "rules": [
+  "A one-way link whose single live lane is narrower than 3.5 m between the parked rows (inner envelope edges, half width 0.90 m) parks on one kerb only: the kerb with fewer spaces gives way (ties: not the garage side, else the left kerb, side -1).",
+  "A parked space that the footprint (half width 1.07 m, half length 2.30 m, +3 cm) of the only lane of a way, or of a straight move through a junction, overlaps is suppressed alone; other conflicts drop the lane or forbid the move."
+ ],
+ "strips": [],
+ "spaces": [],
+ "twoWayBelow6m": {
+  "count": 0,
+  "examples": []
+ }
+}

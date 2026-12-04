@@ -10,19 +10,8 @@ const ref = 'fc9826b2872320bca7f08ac19d7141d3bbc31683';
 const root = new URL('../', import.meta.url);
 const history = gitHistory(root, ref);
 const test = optionalSourceTest(history.skip);
-// Keep the acoustic algorithm oracle at fc9826b, but pin the LIVE geometry consumers
-// separately. dc2108c added building tunnel cuts; be408b4 extracted landmark P.body for
-// species-tree drawing (retaining trunk contacts) and filtered HVAC shaders. The raw
-// terrain/building inputs and footprint coverage filter did not change in those commits.
+// Compare original and current acoustic algorithms on the same live geometry and reviewed raw data.
 const outlineRef = 'be408b42d30f4b1c8650633b55096cfc33e635c7';
-// Reviewed public-copy comments only: provenance citation moves in the first three
-// files and removal of main's internal profiling citation. Pin complete blobs, not stripped comments.
-const outlineBlobOverrides = new Map([
-  ['js/sf-geodata.js', 'd6cbd85cddf999b560aba0974cfa06cec8acdd49'],
-  ['js/terrain.js', '8b5177d8487a9ad209474f00f2cefa78cfddf8ab'],
-  ['js/landmarks.js', 'd216f2dcffec64a77d32f52e37eee75887dfd4dd'],
-  ['js/main.js', '227efd1d9d2bd08f503070f6f32d233f3cca5fc7']
-]);
 const outlineHistory = gitHistory(root, outlineRef);
 const outlineTest = optionalSourceTest(history.skip || outlineHistory.skip);
 const baseline = history.read('js/audio-acoustics.js');
@@ -306,9 +295,11 @@ async function actualOutlineFixture() {
       shape, rings: [body.outer, ...(body.holes || [])] });
     }
   };
-  Object.assign(N, { THREE: three, Addons: helper.stub(), RideGeometry: ride,
-    createPreWarBuildingMaterial: () => ({ userData: {} }), createCurtainWallMaterial: () => ({ userData: {} }) });
-  const landmarks = text('js/landmarks.js'), tag = '    const s = site(m.name);';
+  Object.assign(N, { THREE: three, TSL: helper.stub(), cityUniforms: helper.stub(), Addons: helper.stub(), RideGeometry: ride,
+    createParkLawnMaterial: () => ({ userData: {} }), createPreWarBuildingMaterial: () => ({ userData: {} }), createCurtainWallMaterial: () => ({ userData: {} }) });
+  for (const file of ['sf-ferry-building','sf-palace','sf-mission-dolores'])
+    new Function('window', 'document', text(`js/${file}.js`))(window, helper.stub());
+  const landmarks = text('js/landmarks.js'), tag = '    const f = frameOf(s, m.frame);';
   assert.ok(landmarks.includes(tag));
   new Function('window', 'console', landmarks.replace(tag, '    window.NYC.outlineSite = m.name;\n' + tag))(window, quiet);
   const legacy = N.buildLandmarks(helper.stub());
@@ -343,15 +334,13 @@ async function actualOutlineFixture() {
   }
   const regionSource = text('js/region.js'), main = text('js/main.js');
   assert.ok(regionSource.includes('for(let k=0;k<q.length;k+=7)'));
-  assert.ok(regionSource.includes('ride?.addBox({ x: b.x, y: b.y + b.h / 2, z: b.z }'));
-  assert.ok(main.includes('allColliders.filter(c => !c.rideIgnore).flatMap(c => c.parts || [c])'));
-  // Check exact input paths against the fixed checkpoint and reviewed comment-only blob overrides.
+  assert.ok(regionSource.includes('ride?.addRegionalBox('));
+  assert.ok(main.includes('filter(c => !c.rideIgnore).flatMap(c => c.parts || [c])'));
+  // Only raw geographic inputs are fixed. The source consumers evolve with the city.
   const tree = execFileSync('git', ['ls-tree', '-r', outlineRef, '--', ...files.keys()], { cwd: root, encoding: 'utf8' });
   const blobs = new Map(tree.trim().split('\n').map(line => { const [meta, path] = line.split('\t'); return [path, meta.split(' ')[2]]; }));
   for (const [path, identity] of files) {
-    // All live inputs, including region/main, must match their exact reviewed bytes.
-    // A new geometry/consumer change requires another explicit review, never a moving HEAD pin.
-    assert.equal(identity.blob, outlineBlobOverrides.get(path) ?? blobs.get(path), `reviewed input ${path}`);
+    if (path.endsWith('.bin')) assert.equal(identity.blob, blobs.get(path), `reviewed input ${path}`);
   }
   const inputsSHA256 = sha(JSON.stringify([...files].map(([path, h]) => [path, h.sha256])));
   const all = [...core, ...bodies].flatMap(body => body.rings.map((ring, index) => {

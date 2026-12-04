@@ -2,10 +2,12 @@
 // EUC lifecycle/selection/viewport integration: euc-newyork@cf56976 (MIT, VibezZzCoder).
 // City scripts finish before this graph is imported by boot.js.
 import * as THREE from 'three/webgpu';
+import { buildBridgesWithVisitorSites } from './sf-golden-gate-sites.js';
+import { addGoldenGateService } from './sf-golden-gate-traffic.js';
 import { pass, mrt, output, normalView, positionView, metalness, roughness, vec2, vec4, smoothstep } from 'three/tsl';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js';
-import { releaseStaticGeometryCopies, staticSfMeshes, installSfGeometryResidency } from './geometry-residency.js';
+import { releaseStaticGeometryCopies, staticSfMeshes, installSfGeometryResidency, releaseUploadedCanvases, uploadVisibleCanvasTextures, packLightVertexFormats } from './geometry-residency.js';
 import { releaseSfTerrainSource } from './source-residency.js';
 import { ThirdPersonControllerManager } from './controllers.js';
 import { CameraSystem, CAMERA_PRESETS } from './cameras.js';
@@ -25,6 +27,8 @@ import { createPlayerState } from './player-state.js';
 import { createFrameRatePreference, createFramePacer, frameRateHealth } from './frame-rate.js';
 import { createRenderResolutionPreference, drawingBufferRatio, initialRenderPreferences } from './render-resolution.js';
 import { createGraphicsQualityPreference, createGraphicsQuality } from './graphics-quality.js';
+import { createLampPools } from './sf-lamp-pools.js';
+import { parseNightLook, nightLookValues, setNightLookUniforms, applyBridgeLook } from './night-look.js';
 import { buildSFSkateparks, skateparkPaintIntervals } from './sf-skateparks.js';
 import { createSfNemesis } from './sf-nemesis.js';
 import { SfChaseHud } from './sf-chase-hud.js';
@@ -34,9 +38,24 @@ import { createSfBookingPlacement } from './sf-booking-placement.js';
 import { createRenderStats } from './render-stats.js';
 import { createWorldTierPolicy } from './world-tier.js';
 import { loadLightTerrain, installLightTerrain } from './sf-light-data.js';
+import { parkHouseReplacement } from './sf-gg-concourse.js';
+import { buildPromenade } from './sf-gg-promenade.js';
+import { buildParkWoodland } from './sf-gg-woodland.js';
+import { buildHilltops, hilltopTrees, hilltopsEnabled, REPLACED_BUILDINGS } from './sf-hilltops.js';
+import './sf-open-ground.js'; // installs the wild open-ground list on window.NYC before any terrain material
+import { buildPacificEdge, preparePacificEdge } from './sf-ocean.js';
+import { buildGGWest, ggWestReplacesHouse, parkDriveSections, prepareGGWest } from './sf-gg-west.js';
+import { MILL_TREES } from './sf-ocean-plan.js';
 import { buildLightTerrain } from './sf-light-terrain.js';
+import { buildPalaceGarden } from './sf-palace-garden.js';
+import { buildPresidio, presidioReplacesHouse } from './sf-presidio.js';
+import { alamoGrove, buildPostcardGround, fitPostcardGround } from './sf-postcard-parks.js';
+import { buildTwinPeaks } from './sf-twin-peaks.js';
+import { createTwinPeaksOwnership } from './sf-twin-peaks-ownership.js';
 import { createLightBoundaryReturn } from './sf-light-boundary.js';
 import { waitForRenderCompletion } from './render-completion.js';
+import { buildStreetDecks } from './sf-street-decks.js';
+import { DECK_CLEARED_BUILDINGS } from './sf-street-decks-table.js';
 
 // Exploratory survey points, NOT accepted final staging. The intake is derived from the
 // surveyed desk point; every transfer and release is independently checked at runtime.
@@ -203,7 +222,12 @@ export async function initApp(startup) {
   startup.phase('city');
   await stage('Creating San Francisco sky and environment lighting…', 'lighting');
   const scene = new THREE.Scene();
+  const pools = city.lampPools = worldTier.light ? null : createLampPools(scene, city);
   const lightingSystem = new city.LightingSystem(scene, renderer);
+  // Night look (js/night-look.js): Mixed for every player (owner, 2026-12-03: "mixed it is. and no switching with L in
+  // live game"). ?nightlook=0|1|2|3 is a comparison switch for QA only; there is no in-game control.
+  let nightLook = parseNightLook(location.search);
+  lightingSystem.setNightLook(hour => nightLookValues(nightLook, hour), setNightLookUniforms);
   ownedDisposals.push(() => {
     const geometries = new Set(), materials = new Set(), textures = new Set();
     scene.traverse(object => {
@@ -214,29 +238,138 @@ export async function initApp(startup) {
       }
     });
     for (const resource of [...geometries, ...materials, ...textures]) resource.dispose();
+    pools?.dispose();
+    if (city.lampPools === pools) city.lampPools = null;
     lightingSystem.dispose?.(); scene.environment?.dispose(); scene.clear();
   });
+  let castroSite = null; // js/sf-castro.js, loaded with the Full world's outer city
   await stage(worldTier.light ? 'Loading the city and lightweight outer terrain…'
     : 'Loading terrain, buildings and the San Francisco region…', 'data');
   await city.loadCityData(undefined, worldTier.light ? { loadOuter: loadLightTerrain,
-    installOuter: data => installLightTerrain(city, data), outerKey: 'lightTerrain' } : undefined);
+    installOuter: data => installLightTerrain(city, data), outerKey: 'lightTerrain' } : { loadOuter: async fetchBin => {
+      const { loadHouseCity } = await import('./sf-region-houses.js');
+      const { peakBuildingIds, isSutroMast } = await import('./sf-house-street-config.js');
+      const peaks = new Set(peakBuildingIds);
+      const hilltopsOn = hilltopsEnabled(); // once: the rule runs for every outer building (0.2 s of URL parsing)
+      castroSite = await import('./sf-castro.js'); // the Castro (Full only): the theatre's lot, the 18th St crossings
+      const rules = [parkHouseReplacement, presidioReplacesHouse, ggWestReplacesHouse, b => city.palaceBuildingIds.has(b.sourceOrdinal),
+        ...(castroSite.castroEnabled() ? [b => b.sourceOrdinal === castroSite.THEATRE_ORDINAL] : []),
+        b => peaks.has(b.sourceOrdinal), b => b.sourceOrdinal === 103147 || b.sourceOrdinal === 103148,
+        b => b.sourceOrdinal === 138316, isSutroMast,
+        b => hilltopsOn && REPLACED_BUILDINGS.includes(b.sourceOrdinal)]; // Mount Davidson's cross (js/sf-hilltops.js)
+      if (!worldTier.regionEnabled) return loadHouseCity(fetchBin, city.loadSFRegion, rules);
+      const { streetGraph, streetElevation, createStreetLayer, buildStreetDrawing } = await import('./sf-region-streets.js');
+      const graph = streetGraph(castroSite.castroStreetPaint(parkDriveSections(await fetchBin('data/region/streets.bin'))));
+      // Buildings the street bake displaced, and the few a restored street deck displaces (tools/street-decks-design.json).
+      const excluded = new Set([...graph.excludedBuildings, ...DECK_CLEARED_BUILDINGS]);
+      rules.push(b => excluded.has(b.sourceOrdinal));
+      const [data, treeEdits, paint, ...elevations] = await Promise.all([
+        loadHouseCity(fetchBin, city.loadSFRegion, rules),
+        ...['street-trees', 'street-paint', 'streets-alamo', 'streets-sunset'].map(name => fetchBin(`data/region/${name}.bin`))
+      ]);
+      data.streetElevations = elevations.map(bin => streetElevation(bin, data.city));
+      data.streetTreeEdits = treeEdits;
+      data.streetPaint = paint;
+      // Outer traffic's stop bars (the paths bake) join the street tiles' own paint: set before any tile is built
+      if (!worldTier.light && params.get('outerlife') !== '0' && params.get('outertraffic') !== '0') {
+        const [{ outerPaths }, bin] = await Promise.all([import('./sf-outer-traffic.js'), fetchBin('data/region/outer-paths.bin')]);
+        data.outerPathsBin = bin;
+        const flags = outerPaths(bin, graph.count)?.stopPaint;
+        if (flags) graph.setStopPaint(flags);
+      }
+      data.streets = createStreetLayer(graph, data.city, data.streetElevations, city.Terrain);
+      data.buildStreetDrawing = buildStreetDrawing;
+      // Outer street life (lamps): Full tier only; ?outerlife=0 leaves it out for comparisons.
+      if (params.get('outerlife') !== '0') {
+        let parkingModule, parking;
+        [data.lamps, { buildOuterLamps: data.buildOuterLamps }, parking, parkingModule] = await Promise.all([
+          fetchBin('data/region/lamps.bin'), import('./sf-outer-lamps.js'),
+          fetchBin('data/region/parking-outer.bin'), import('./sf-outer-parking.js')]);
+        data.outerParking = parkingModule.readOuterParking(parking);
+        data.outerParkingSites = parkingModule.outerParkingSites;
+        // Contract with outer traffic: parkingOn(edgeIndex, side) is answerable from load.
+        data.streets.parkingOn = parkingModule.parkingOnFor(data.outerParking);
+      }
+      return data;
+    } });
   if (startup.failed) return;
   await stage('Building hills, streets and waterfronts…', 'ground');
+  if (worldTier.light || city.regionEnabled) fitPostcardGround(city,await city.fetchBin('data/patches/hills-fit.bin'));
   const cityGrid = city.buildSFGround(scene, { deferCurbSurfaces: true });
   ownedDisposals.push(() => cityGrid.terrain?.dispose());
   // Leaving the core (a regional arrival): pure-coarsening tile rebuilds run over later frames (~4 ms per call, one
   // tile minimum); any tile needing a finer level still rebuilds at once. Drawing-only; physics is unaffected.
   cityGrid.terrain?.setLodBudget?.(4);
   await stage('Building the regional landscape…', 'region');
-  const region = worldTier.light ? buildLightTerrain(scene, city)
-    : city.buildSFRegion(scene, { paintIntervals: skateparkPaintIntervals });
+  buildTwinPeaks(scene, city, worldTier.light);
+  const peakSite=worldTier.light?null:createTwinPeaksOwnership();
+  const outerData=city.DATA.fullRegion;
+  // Ocean Beach installs its shelf and registers its site and keep-clear masks before
+  // the street-tree pass, so trees inside them are never drawn or registered.
+  // ?ocean=0 leaves the whole Ocean Beach site out (comparisons, e.g. retained memory).
+  const oceanOn=new URLSearchParams(globalThis.location?.search??'').get('ocean')!=='0';
+  const oceanPrep=oceanOn && (worldTier.light || city.regionEnabled) ? await preparePacificEdge(city,worldTier.light) : null;
+  // Street decks over the gaps the bare-earth survey empties (both tiers; before trees and tiles). None without
+  // the outer city (region off on Full): there is no street or ground for them there. ?decks=0 leaves them out
+  // (comparisons).
+  const decksOn=new URLSearchParams(globalThis.location?.search??'').get('decks')!=='0';
+  if(decksOn && (worldTier.light || city.regionEnabled)){
+    const streetDecks = buildStreetDecks(scene, city, { streets: outerData?.streets ?? null, light: worldTier.light });
+    ownedDisposals.push(() => streetDecks.dispose());
+  }
+  // Western Golden Gate Park: grades, lakes and keep-clear cells, also before the street-tree pass.
+  const ggwestPrep=(worldTier.light || city.regionEnabled) ? await prepareGGWest(city,worldTier.light) : null;
+  if(outerData?.streets){
+    peakSite.registerStreets(outerData.streets.registry,outerData.twinPeaks);
+    // Street edits use original ordinals. The garden then trims its grounds
+    // and appends the new planting with final species indices.
+    city.applyStreetTreeEdits(outerData,outerData.streets.registry);
+  }
+  buildPalaceGarden(scene, city, worldTier.light);
+  const presidio=await buildPresidio(scene,city,worldTier.light);
+  if(presidio)ownedDisposals.push(presidio.dispose);
+  const {bridges,finishSites}=buildBridgesWithVisitorSites(city,scene);
+  // The Golden Gate keeps its night picture in every night look (owner): its lit materials compensate.
+  applyBridgeLook(bridges?.group?.getObjectByName('bridge:golden-gate'), city.TSL, city.cityUniforms);
+  const woodland = worldTier.light || city.regionEnabled ? buildParkWoodland(scene, city, worldTier.light,
+    await city.fetchBin('data/patches/gg-woodland.bin'), [...alamoGrove, ...(oceanOn ? MILL_TREES : []), ...(presidio?.slopePlanting ?? []), ...hilltopTrees(worldTier.light)],
+    ggwestPrep?.inWater) : null;
+  if (woodland) ownedDisposals.push(woodland.dispose);
+  // Hilltops (city-openground; ?hilltops=0 leaves them out): paths, chert, the Davidson cross, the Bernal tower.
+  const hilltops = woodland ? buildHilltops(scene, city, worldTier.light) : null;
+  if (hilltops) ownedDisposals.push(hilltops.dispose);
+  const promenade = woodland && buildPromenade(scene, city, woodland.routes, worldTier.light, woodland.foliage);
+  const ggwest = woodland && buildGGWest(scene, city, worldTier.light, ggwestPrep, woodland.kit);
+  if (ggwest) ownedDisposals.push(ggwest.dispose);
+  if (promenade) ownedDisposals.push(promenade.dispose);
+  const ocean = woodland && oceanOn ? await buildPacificEdge(scene,city,worldTier.light,oceanPrep) : null;
+  if(ocean) ownedDisposals.push(ocean.dispose);
+  const postcard = woodland && buildPostcardGround(scene,city,await city.fetchBin('data/patches/hills-paving.bin'));
+  if (postcard) ownedDisposals.push(postcard.dispose);
+  const parkGround = woodland && ((base, grass) => {
+    const east = promenade.ground(woodland.ground(base, grass), woodland.detail);
+    const inner = ggwest ? ggwest.ground(east, woodland.detail) : east;
+    const ground = postcard.ground(ocean ? ocean.ground(inner, woodland.detail) : inner);
+    return presidio ? presidio.ground(ground, woodland.detail) : ground;
+  });
+  const region = worldTier.light ? buildLightTerrain(scene, city, parkGround)
+    : city.buildSFRegion(scene, { parkGround, parkPaintVisibility: ocean ? promenade?.paintVisibility.mul(ocean.paintVisibility) : promenade?.paintVisibility,
+      paintIntervals: skateparkPaintIntervals, peakSite });
   ownedDisposals.push(() => region.disposeTerrainCache());
+  const castroLamps = outerData?.lamps; // the lamp builder drops it; the Castro hangs banners on Castro's poles
+  const outerLamps = outerData?.lamps ? outerData.buildOuterLamps(scene, city, outerData) : null;
+  // The Castro (night3-castro; ?castro=0 leaves it out): the theatre, Harvey Milk Plaza, the 18th St rainbow crossings.
+  // After the regional build: it reads street tiles for its heights (that seals the street-site registry).
+  const castro = castroSite?.buildCastro(scene, city, worldTier.light, { lamps: castroLamps }) ?? null;
+  if (castro) ownedDisposals.push(castro.dispose);
   // Cold arrivals: uncached camera-threshold regional LODs build over later frames (~4 ms each, one tile minimum) and
   // publish together when complete; rider-near/seam tiles stay synchronous. Drawing-only; physics is unaffected.
   region.setLodBudget?.(4);
   await stage('Building landmarks and bridges…', 'landmarks');
   const landmarks = city.buildLandmarks(scene);
-  const bridges = city.buildSFBridges(scene);
+  finishSites();
+  const parkViewLevels=[];
+  scene.traverse(o=>{if(o.name==='Park visitor landmark LOD' || o.name==='Sutro tower LOD' || o.name==='Lombard LOD' || (o.isLOD && o.userData.viewLOD))parkViewLevels.push(o);}); // a site's LOD opts in with userData.viewLOD
   city.bridgeDeckAt = bridges.bridgeDeckAt;
   await stage('Building San Francisco architecture…', 'architecture');
   const cityBlocks = city.buildCityBlocks(scene);
@@ -245,15 +378,31 @@ export async function initApp(startup) {
   // Preserve core navigation inputs. Regional patches must not turn core roads into new land.
   const patchesEnabled = city.Terrain.patchesEnabled;
   city.Terrain.patchesEnabled = false;
-  let roadNetwork, streetDetails, trafficSystem, gradeSeparation, highwayTraffic, transit;
+  let parking = null;
+  let roadNetwork, streetDetails, trafficSystem, gradeSeparation, highwayTraffic, transit, outerLife;
   try {
     // Same calls in the same order; yielding between them only lets the loader paint. Nothing else runs
     // meanwhile (no render loop, input or resize owners exist yet), and patchesEnabled stays false throughout.
-    roadNetwork = city.buildRoadNetwork(cityGrid.sidewalks, [...cityGrid.footprints, ...allColliders.filter(c => !c.obb)]);
+    roadNetwork = city.buildRoadNetwork(cityGrid.sidewalks, [...cityGrid.footprints, ...allColliders.filter(c => !c.obb && !c.skipRoadNetwork)]);
+    if (!worldTier.light && params.get('parked') !== '0') {
+      const [{ applyParkingLanePlan }, bytes] = await Promise.all([
+        import('./sf-parking-lanes.js'), city.fetchBin('data/parking-core.bin'),
+      ]);
+      applyParkingLanePlan(roadNetwork, new Set(bytes.header.parkingLinks), new Set(bytes.header.crossSlopeLinks), bytes.header.lanePlan);
+      parking = bytes;
+    }
     await stage('Placing street furniture…', 'details');
-    streetDetails = city.buildSFStreetDetails(scene, roadNetwork, allColliders);
+    const mappedBuilding=city.streetBuildingTest(city.DATA.buildings);
+    // Garden sites must exist when the shared tree field registers trunks.
+    cityGrid.prepareHillWalks(mappedBuilding);
+    streetDetails = city.buildSFStreetDetails(scene, roadNetwork, allColliders, mappedBuilding);
+    outerLamps?.addDowntownLamps(scene, roadNetwork);
     await stage('Creating traffic and pedestrian routes…', 'traffic');
-    trafficSystem = city.createTrafficSystem(scene, cityGrid.sidewalks, [], { network: roadNetwork });
+    // Outer street life (cars round the rider beyond downtown): Full world only; ?outerlife=0 turns it off (with the
+    // outer lamps and parked cars), ?outertraffic=0 turns off only the moving cars and walkers
+    outerLife = !worldTier.light && params.get('outerlife') !== '0' && params.get('outertraffic') !== '0' && city.DATA.fullRegion?.streets
+      ? await import('./sf-outer-traffic.js') : null;
+    trafficSystem = city.createTrafficSystem(scene, cityGrid.sidewalks, [], { network: roadNetwork, outer: outerLife && outerLife.OUTER_CAPACITY });
     await stage('Building tunnels, ramps and highway decks…', 'grade');
     const gradeTopStart = city.ride.tops.length;
     // Building masses let an approach under a building (Broadway's east portal) get a slab and portal frame.
@@ -261,12 +410,16 @@ export async function initApp(startup) {
     city.GradeSeparation = gradeSeparation;
     cityBlocks.finishTunnelOpenings(gradeSeparation);
     await stage('Fitting curbs and sidewalks to the hills…', 'curbs');
-    cityGrid.finishCurbSurfaces(gradeSeparation.terrainCuts, gradeTopStart);
+    cityGrid.finishCurbSurfaces(gradeSeparation.terrainCuts, gradeTopStart, mappedBuilding);
     cityGrid.terrain?.rebuild();
+    streetDetails.finishOverhead(gradeSeparation);
+    delete streetDetails.finishOverhead;
     await stage('Adding highway traffic, transit and road markings…', 'transit');
-    highwayTraffic = city.createHighwayTraffic(scene, gradeSeparation.highwayLanes);
+    const highwayLanes = gradeSeparation.highwayLanes.concat(city.goldenGateHighwayLanes || []);
+    highwayTraffic = addGoldenGateService(city, city.createHighwayTraffic(scene, highwayLanes, lightingSystem.sunLight.shadow));
     transit = city.buildSFTransit(scene);
-    if (trafficSystem.network) city.buildRoadPaint(scene, trafficSystem.network);
+    if (trafficSystem.network) city.buildRoadPaint(scene, trafficSystem.network, mappedBuilding);
+    mappedBuilding.release(); // its builders keep it in their scopes; its last reader (road paint) is done
   } finally { city.Terrain.patchesEnabled = patchesEnabled; }
 
   // Fit authored surfaces to the finalized city, without changing road-network inputs,
@@ -284,13 +437,40 @@ export async function initApp(startup) {
   riderPreparationWork = prepareEucRider(rider, { signal: startupPreparation.signal });
   const appearance = await riderPreparationWork;
   if (startup.failed) return;
-  const dynamicWorld = createEucDynamicWorld(combineBodySources(trafficSystem, highwayTraffic, transit));
+  let parked = null, outerParking = null;
+  if (parking) {
+    const [{ createParkedFleet }, { coreParkingSites, reserveStreetAccess }] = await Promise.all([
+      import('./sf-parked.js'), import('./sf-parking-sites.js')
+    ]);
+    const providers = [coreParkingSites(parking)];
+    parking = null;
+    reserveStreetAccess(providers[0], roadNetwork, scene);
+    city.SFBallpark?.reserveParking(providers[0]);
+    // sites' keep-clear kerb spans: [x, z, heading along the kerb, half width, half length] (window.NYC.parkingKeepClear)
+    for (const area of city.parkingKeepClear ?? []) providers[0].reserve(...area);
+    if (outerData?.outerParking) {
+      outerParking = outerData.outerParkingSites(outerData.outerParking, outerData.streets, (x, z) => city.Terrain.groundAt(x, z));
+      providers.push(outerParking);
+    }
+    parked = createParkedFleet(city, scene, providers);
+  }
+  const dynamicWorld = createEucDynamicWorld(combineBodySources(trafficSystem, highwayTraffic, transit, parked));
   const controllerManager = new ThirdPersonControllerManager(scene,
     [...allColliders.filter(c => !c.rideIgnore).flatMap(c => c.parts || [c]), ...gradeSeparation.colliders],
     { rider, appearance, dynamicWorld, inputEnabled: false }, compactSupport);
   // Static construction is finished. The sampler owns exact packed support and
   // shared bodies; retire the build registry only after full manager creation.
+  if(city.DATA.fullRegion?.streets)city.DATA.fullRegion.streets.graph.downtownSampler=controllerManager.eucSampler;
   controllerManager.eucSampler.releaseConstructionRegistry(city.ride);
+  parked?.bindSampler(controllerManager.eucSampler);
+  if (outerLife) city.outerTraffic = outerLife.installOuterTraffic(city, trafficSystem, controllerManager.eucSampler);
+  outerLamps?.bindSampler(controllerManager.eucSampler);
+  outerParking?.bindSampler(controllerManager.eucSampler);
+  controllerManager.eucSampler.parkedVehicles = parked;
+  if(pools){
+    city.SFWaterfrontKit.fitLampPools(pools,controllerManager.eucSampler);
+    pools.publish(renderer.backend.isWebGPUBackend);
+  }
   // Core construction is complete; preserve the quantized fallback via exact on-demand reconstruction.
   if (params.get('sourcecopies') !== 'keep') releaseSfTerrainSource(city.DATA, city.Terrain);
   stopRuntime = async () => {
@@ -349,21 +529,35 @@ export async function initApp(startup) {
   };
 
   await stage('Preparing scene visibility and shadows…', 'culling');
-  const cullingRoots = ['SFGround', 'SFBuildings', 'SFStreetDetails', 'SFLandmarks', 'SFBridges',
+  const cullingRoots = ['SFGround', 'SFBuildings', 'SFStreetDetails', 'SFLandmarks', 'SFBridges', 'SFMainPost',
     'ManhattanCityGrid', 'ManhattanCityBlocks', 'ManhattanStreetDetails', 'ManhattanLandmarks', 'Boroughs']
     .map(name => scene.getObjectByName(name)).filter(Boolean);
   const cullingStats = city.setupSceneCulling(scene, cullingRoots, lightingSystem.sunLight.shadow);
+  city.SFWaterfrontKit.publishCells(scene);
+  city.bankStaticCasters(scene); // after publishCells: kit pages already own their parts' shadows
+  city.nodeAlphaTestCasters(scene); // no `alphaTest` on a caster: it re-keys every shadow render object each frame
+  city.splitRenderLayers(scene, [cameraSystem.camera]); // the sun cascades skip what does not cast
   // WebGL2 needs ordinary instance transforms, not WebGPU storage attributes.
   if (renderer.backend.isWebGPUBackend) scene.traverse(object => {
-    if (object.isInstancedMesh) object.instanceMatrix = new THREE.StorageInstancedBufferAttribute(object.instanceMatrix.array, 16);
+    if (object.isInstancedMesh && !object.instanceMatrix.isStorageInstancedBufferAttribute)
+      object.instanceMatrix = new THREE.StorageInstancedBufferAttribute(object.instanceMatrix.array, 16);
   });
   // Keep the accepted pre-compile upload/release boundary for existing static city meshes; postponing that large
   // release until the first frame overlaps their CPU copies with shader compilation. New regional/proxy candidates
   // release only after native consumption, including later LODs. Core terrain keeps its CPU chunk data.
+  // Light: 16-bit normalized normals and vertex colours for static geometry before the first upload
+  // (`?vformats=0` keeps Float32).
+  // QA: `?vformats=normal|color` applies one of the two only (road paint's own layout follows `normal`).
+  const canvasCopies = releaseUploadedCanvases(renderer, scene, { search: params.toString(), light: worldTier.light }); // signs/atlases: 2D backing after upload
+  // Canvas textures go up now, while the GPU process is idle (behind the geometry upload and the compiles they waited 2.2 s).
+  if (params.get('texfirst') !== '0') canvasCopies.preloaded = uploadVisibleCanvasTextures(renderer, scene);
+  const vformats = params.get('vformats');
+  const vertexFormats = worldTier.light && vformats !== '0'
+    ? packLightVertexFormats(renderer, scene, THREE.BufferAttribute, { normals: vformats !== 'color', colors: vformats !== 'normal' }) : null;
   const initialCopies = params.get('geocopies') === 'keep' ? { attributes: 0, bytes: 0 }
     : releaseStaticGeometryCopies(renderer, staticSfMeshes(scene));
   const geometryResidency = installSfGeometryResidency(renderer, scene, { search: params.toString() });
-  const geometryCopies = {
+  const geometryCopies = { canvases: canvasCopies, vertexFormats,
     get attributes() { return initialCopies.attributes + geometryResidency.stats.attributes; },
     get bytes() { return initialCopies.bytes + geometryResidency.stats.bytes; },
     get rebuilds() { return geometryResidency.stats.rebuilds; },
@@ -406,7 +600,7 @@ export async function initApp(startup) {
       const pipeline = new THREE.RenderPipeline(renderer, grade.outputNode);
       return {
         pipeline, grade,
-        applyTime: id => grade.applyPreset(id),
+        applyTime: id => grade.applyPreset(id, lightingSystem.nightLookFor?.(id) ?? null),
         park() {
           grade.park();
           if (quality === 'high') ssrPass.setSize(32, 32);
@@ -417,7 +611,11 @@ export async function initApp(startup) {
   });
   ownedDisposals.push(() => { graphics.dispose(); ssrPass.dispose(); scenePass.dispose(); });
   graphics.apply(graphicsPreference.value);
-  const renderPipeline = { render: () => graphics.current.pipeline.render() };
+  // World matrices once per frame: three.js otherwise walks the whole scene graph again for every render of the
+  // scene (the view and each sun cascade: three walks of ~4,400 objects, 2.4 ms of CPU a frame). Nothing moves an
+  // object between those passes (the per-pass hooks only write instance buffers, draw ranges and visibility).
+  scene.matrixWorldAutoUpdate = false;
+  const renderPipeline = { render: () => { scene.updateMatrixWorld(); graphics.current.pipeline.render(); } };
 
   let titleScreen = null, gameMenu = null;
   let lifecycleReady = false, dirtyView = true, lastOwner = null, currentFps = 0;
@@ -486,6 +684,7 @@ export async function initApp(startup) {
   }
   function selectTime(id, remember = true) {
     lightingSystem.applyPreset(id); graphics.applyTime(lightingSystem.activePresetId);
+    city.outerTraffic?.setHour(lightingSystem.activePresetId);
     timeButtons.forEach(button => {
       const selected = button.dataset.time === lightingSystem.activePresetId;
       button.classList.toggle('active', selected);
@@ -494,6 +693,15 @@ export async function initApp(startup) {
     if (remember) viewPreferences.setTime(lightingSystem.activePresetId);
     dirtyView = true; viewRevision++;
   }
+  // Night look for QA tools (window app object only; no key, menu or HUD reaches it): flips without reload; camera,
+  // placement, headlight, hour and traffic stay as they are.
+  function selectNightLook(position) {
+    nightLook = [0, 1, 2, 3].includes(position) ? position : 0;
+    lightingSystem.setNightLook(hour => nightLookValues(nightLook, hour), setNightLookUniforms);
+    graphics.applyTime(lightingSystem.activePresetId);
+    dirtyView = true; viewRevision++;
+    return nightLook;
+  }
   function updateCommittedRider() {
     const entity = controllerManager.getActiveEntity();
     titleScreen?.setRider(entity.riderId);
@@ -501,17 +709,67 @@ export async function initApp(startup) {
     savePlayerState(); // createPlayerState rejects writes until Ride authorizes them
   }
   function teleportTo(x, z, heading = Math.PI, referenceY = Infinity, policy = {}) {
-    const destination = controllerManager.teleportActiveTo(x, z, heading, referenceY, policy);
+    // lookUp and label are presentation only (camera aim, arrival cover): the placement request stays as it was.
+    const { lookUp, label, ...placement } = policy;
+    const destination = controllerManager.teleportActiveTo(x, z, heading, referenceY, placement);
     if (!destination.succeeded) return destination;
     controllerManager.resetInput(); touchControls.reset(); gamepadControls.reset();
     cameraSystem.resetForTeleport(); selectCamera('chase', true, false);
+    // Keep the wheel on its dry departure while the stationary rider looks across the water.
+    // Chase already recentres a manual orbit as soon as the rider moves.
+    if(Number.isFinite(policy.orbitYaw))cameraSystem.orbitYawOffset=policy.orbitYaw;
+    if(policy.frameSubject===true)cameraSystem.arrivalFraming=true;
+    if(Number.isFinite(policy.orbitPitch)){cameraSystem.orbitPitchOffset=policy.orbitPitch;cameraSystem.arrivalPitch=true;}
+    if(Number.isFinite(lookUp))cameraSystem.arrivalLookUp=lookUp;
     mapSystem.waypoint = { x: destination.x, z: destination.z, name: city.getLocationLabel(destination.x, destination.z) };
     dirtyView = true;
+    // The map prepares its own arrivals behind its opaque modal (restoreMapView); every other teleport (the HUD's
+    // Teleport list) is held behind a cover when its first picture would be visibly unfinished.
+    if (!mapSystem.isFullMapOpen) beginArrivalHold(destination,
+      heading + (policy.frameSubject === true && Number.isFinite(policy.orbitYaw) ? policy.orbitYaw : 0), label);
     return destination;
   }
   const mapSystem = new city.NYCMapSystem({ controllerManager, cameraSystem, trafficSystem,
     allBlocks: cityBlocks.allBlocks, onToggle: open => { syncLifecycle(); if (open) mapSystem.setInputDevice(promptDevice); }, onTeleport: teleportTo });
   mapSystem.beforeClose = () => restoreMapView().catch(error => { graphicsFailed(error); return false; });
+  // Arrival hold (2026-12-02): an outer destination's street tiles come from a worker one at a time and its kerb cars
+  // wait for them, so an uncovered teleport opened on bare kerbs for 0.7-1.3 s. Only what the arrival view shows counts:
+  // outer kerb cars not yet prepared within 150 m in a 55-degree cone round the view, or 24 m all round (they wait for
+  // their street tiles, so the street they stand on is published too). Missing street tiles alone do not raise it (a
+  // critic found Twin Peaks and the Golden Gate viewpoint finished-looking without them); downtown cars, stretches out
+  // of view and the phone world (no outer streets or kerb cars) never do. The cover needs ARRIVAL_CARS missing in view,
+  // several frames of work, so it never blinks.
+  // While held nothing renders and the game clock stands still; each frame does the map-open branch's work (street
+  // tiles, 8 ms of parking). Bounded: the cover lifts after ARRIVAL_HOLD_MS regardless.
+  const ARRIVAL_HOLD_MS = 1500, ARRIVAL_RANGE = 150, ARRIVAL_COS = Math.cos(55 * Math.PI / 180);
+  const ARRIVAL_CARS = 12;
+  let arrivalHold = null, arrivalCover = null, lastArrival = null;
+  function arrivalMissing(at, yaw) {
+    const dx = Math.sin(yaw), dz = Math.cos(yaw);
+    return { cars: parked?.missingInView?.(at, dx, dz, ARRIVAL_RANGE, ARRIVAL_COS) ?? 0 };
+  }
+  function beginArrivalHold(at, yaw, label) {
+    // The arrival frame's own work, done now: one street tile step and 12 ms of parking (sf-parked.js ARRIVAL_BUDGET).
+    region.prepareStreets?.(at.x, at.z);
+    if (region.streetReady?.(at.x, at.z) !== false) parked?.prepareAround(at, 12);
+    const missing = arrivalMissing(at, yaw);
+    lastArrival = { ...missing, shown: false, frames: 0 };
+    if (missing.cars < ARRIVAL_CARS) { if (arrivalHold) endArrivalHold(); return; }
+    if (!arrivalCover) {
+      arrivalCover = document.createElement('div');
+      arrivalCover.className = 'arrival-cover'; arrivalCover.setAttribute('aria-hidden', 'true');
+      container.append(arrivalCover);
+    }
+    if (!label) { const name = city.getLocationLabel(at.x, at.z); label = name.includes(' · ') ? name.split(' · ', 1)[0] : name; }
+    arrivalCover.textContent = label;
+    arrivalCover.classList.add('is-on');
+    lastArrival.shown = true;
+    arrivalHold = { until: performance.now() + ARRIVAL_HOLD_MS, yaw };
+  }
+  function endArrivalHold() {
+    arrivalHold = null; dirtyView = true;
+    arrivalCover?.classList.remove('is-on');
+  }
 
   async function openPauseAfterMap() {
     if (mapSystem.isFullMapOpen) await mapSystem.toggleFullMap(false);
@@ -540,6 +798,7 @@ export async function initApp(startup) {
   function restoreMapView() {
     if (mapRestoreWork) return mapRestoreWork;
     mapClosing = true;
+    let parkedUntil = null;
     const restore = (async () => {
       if (mapRenderWork) await mapRenderWork;
       if (runtimeCompile) await runtimeCompile;
@@ -573,6 +832,29 @@ export async function initApp(startup) {
         if (document.hidden || pageAway) continue;
         applyViewportSize();
         if (revision !== viewRevision) continue;
+        const rider=controllerManager.getActiveEntity().position;
+        if(region.streetReady?.(rider.x,rider.z)===false){
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          continue;
+        }
+        // Parked cars round a map arrival (sf-parked.js): the 3 x 3 stretches round the rider are prepared behind the
+        // opaque map, a quarter of a second at most, so the street opens furnished. Outer stretches wait for their
+        // street tile, which region.update publishes.
+        if(parked && !parked.readyAround(rider)){
+          parkedUntil??=performance.now()+250;
+          while(performance.now()<parkedUntil){
+            parked.prepareAround(rider,12);
+            if(parked.readyAround(rider))break;
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+            if(stopped || startup.failed)return false;
+            region.update(cameraSystem.camera,elapsed,rider);
+          }
+          if (revision !== viewRevision) continue;
+          // Not done in the quarter second (a player who closes the map at once): the arrival cover takes over from
+          // the map, so the street still opens furnished.
+          const view = cameraSystem.camera.getWorldDirection(new THREE.Vector3());
+          beginArrivalHold(rider, Math.atan2(view.x, view.z), mapSystem.waypoint?.name);
+        }
         mapTargetsParked = false;
         graphicsLimit.dataset.quality = graphics.value;
         graphicsLimit.removeAttribute('aria-busy');
@@ -823,7 +1105,8 @@ export async function initApp(startup) {
   for (const button of document.querySelectorAll('[data-teleport]')) listen(button, 'click', () => {
     const destination = city.TELEPORT_LOCATIONS[button.dataset.teleport];
     if (destination) teleportTo(destination.x, destination.z, destination.heading, destination.y ?? Infinity,
-      { departure: destination.exact === true ? destination.departure ?? 0 : 0, exact: destination.exact === true });
+      { departure: destination.exact === true ? destination.departure ?? 0 : 0, exact: destination.exact === true, orbitYaw: destination.orbitYaw, frameSubject: destination.frameSubject, orbitPitch: destination.orbitPitch, lookUp: destination.lookUp,
+        label: destination.name ?? destination.landmark });
     closePopovers();
   });
   const fogSelect = document.getElementById('fog-preset');
@@ -950,11 +1233,12 @@ export async function initApp(startup) {
   window.__NYC_APP = { renderer, scene, renderPipeline, postFX: { scenePass, ssrPass, graphics,
       get bloomPass() { return graphics.current?.grade.bloomPass; }, get colorGrade() { return graphics.current?.grade; } },
     cityGrid, cityBlocks, quadtree: cityBlocks.quadtree, cullingStats, geometryCopies, region, bridges, gradeSeparation, roadNetwork, worldTier,
-    trafficSystem, highwayTraffic, transit, controllerManager, cameraSystem, touchControls, gamepadControls,
+    trafficSystem, highwayTraffic, transit, parked, controllerManager, cameraSystem, touchControls, gamepadControls,
     lightingSystem, mapSystem, audioSystem, titleScreen, gameMenu, riderSelection, dynamicWorld,
-    selectCamera, cycleCamera, selectTime, getFps: () => currentFps, ready: false,
-    debug: { heightAt: (x, z) => city.Terrain.heightAt(x, z), groundAt: (x, z) => city.Terrain.groundAt(x, z),
+    selectCamera, cycleCamera, selectTime, selectNightLook, get nightLook() { return nightLook; }, getFps: () => currentFps, ready: false,
+    debug: { arrival: () => lastArrival, heightAt: (x, z) => city.Terrain.heightAt(x, z), groundAt: (x, z) => city.Terrain.groundAt(x, z),
       teleport: (x, z, heading = 180) => teleportTo(x, z, heading * Math.PI / 180), setTime: selectTime,
+      streetLife: () => outerLamps?.stats() ?? null,
       stats: () => ({ fps: currentFps, calls: renderer.info.render.drawCalls ?? renderer.info.render.calls,
         triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
         terrain: cityGrid.terrain?.stats(), region: region.stats() }) } };
@@ -964,6 +1248,12 @@ export async function initApp(startup) {
     rendererBusy = true;
     const target = renderer.getRenderTarget(), previousMRT = renderer.getMRT(), culled = [];
     const temporary = bookingScene ? [[bookingScene.group, bookingScene.group.visible]] : [];
+    // A daytime start hides the freeway lamp sprites; their first night visit
+    // needs the same scene MRT as the cars. Include them in the existing warm-up.
+    const lampFlares = scene.getObjectByName('HighwayLampFlares');
+    if (pools?.representative) temporary.push([pools.representative, pools.representative.visible]);
+    if (lampFlares) temporary.push([lampFlares, lampFlares.visible]);
+    for (const object of outerLamps?.warmup ?? []) temporary.push([object, object.visible]);
     let compiled = false;
     try {
       await stage('Preparing reflections and bloom…', 'effects');
@@ -971,6 +1261,16 @@ export async function initApp(startup) {
       try { renderPipeline.render(); } finally { scene.visible = true; }
       const player = controllerManager.getActiveEntity();
       nemesisWarming = !!nemesis?.beginWarmup(player.position.x, player.position.y, player.position.z, player.heading);
+      // Far models and silhouettes that a module hides until its own distance update (which runs from the second frame,
+      // or only while riding) are otherwise first drawn after the title: show every mesh hidden by its own flag under a
+      // visible parent for the compile (2026-12-01: Murphy Windmill · far, Pacific edge · far silhouettes, the Golden
+      // Gate site silhouettes). Hidden groups (LOD levels, night sets) keep their own warm-up rules.
+      const listed = new Set(temporary.map(([object]) => object));
+      scene.traverseVisible(parent => { for (const object of parent.children) {
+        if (object.visible || listed.has(object) || !(object.isMesh || object.isPoints || object.isLine || object.isSprite)) continue;
+        if (object.userData.shadowProxy || object.userData.sharesPipelineWith) continue;
+        listed.add(object); temporary.push([object, false]);
+      } });
       for (const [object] of temporary) object.visible = true;
       const jobs = [], byMaterial = new Map();
       scene.traverseVisible(object => {
@@ -984,6 +1284,18 @@ export async function initApp(startup) {
       });
       await stage(`Compiling scene shaders… 0 / ${jobs.length} batches`, 'compile', false);
       renderer.setRenderTarget(scenePass.renderTarget); renderer.setMRT(sceneMRT);
+      // The clustered lights node adds its cluster compute's key to every lit material's cache key. It makes that
+      // compute in its first real render, fitted to that render's target, and makes a new one whenever the target
+      // outgrows its storage. Compiled before it, every lit material was built a second time in the first frame
+      // (299 node graphs, 2.5 s on the Full world). Size the scene pass as its first render will (PassNode.updateBefore:
+      // the drawing buffer) and make the grid now on that target (pinned three e27dfa9,
+      // examples/jsm/tsl/lighting/ClusteredLightsNode.js `_initGrid`; `?gridfirst=0` leaves it to the first frame).
+      const clusteredLights = renderer.lighting?.getNode?.(scene);
+      if (params.get('gridfirst') !== '0' && typeof clusteredLights?._initGrid === 'function') {
+        const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+        scenePass.setSize(size.width, size.height);
+        clusteredLights._initGrid(renderer);
+      }
       let next = 0, done = 0;
       const worker = async () => {
         while (!startup.failed && next < jobs.length) {
@@ -1021,8 +1333,21 @@ export async function initApp(startup) {
   lifecycleReady = true; syncLifecycle();
 
   function updateWorldView(viewTime) {
+    pools?.update(cameraSystem.camera, lightingSystem.activePresetId, controllerManager.getActiveEntity().heading);
+    parked?.update(controllerManager.getActiveEntity().position, lightingSystem.activePresetId, cameraSystem.camera);
     bridges.update(cameraSystem.camera);
+    // Leave the near shadow caster visible for the first, unculled warm-up draw.
+    if (warmedUp) {
+      presidio?.update(cameraSystem.camera.position);
+      woodland?.update(cameraSystem.camera);
+      ggwest?.update(cameraSystem.camera);
+      ocean?.update(cameraSystem.camera);
+      postcard?.update(cameraSystem.camera);
+      for(const lod of parkViewLevels)lod.update(cameraSystem.camera);
+      promenade?.update(cameraSystem.camera.position);
+    }
     region.update(cameraSystem.camera, viewTime, controllerManager.getActiveEntity().position);
+    outerLamps?.update(lightingSystem.activePresetId, cameraSystem.camera, renderer.domElement.height);
     cityBlocks.update(cameraSystem.currentPos.x, cameraSystem.currentPos.z);
     streetDetails.update?.(cameraSystem.camera);
     lightingSystem.update(cameraSystem.currentPos, viewTime);
@@ -1040,6 +1365,8 @@ export async function initApp(startup) {
     }
     if (startup.failed || stopped) return;
     titleScreen.show(); loadingOverlay.classList.add('hidden'); audioSystem.ready = true;
+    if (params.get('audioprep') !== '0' && worldTier.light) audioSystem.prepareBuffers(); // see the first-frame note
+    city.outerTraffic?.startPreparing(); // the outer street network builds in slices from here, off the path to the title
     setLoadingProgress(1); window.__NYC_APP.ready = true; startup.complete();
   }
   renderer.setAnimationLoop(now => {
@@ -1048,7 +1375,7 @@ export async function initApp(startup) {
       syncLifecycle();
       let current = owner();
       const rawDt = lastTime === null ? 0 : Math.max(0, (now - lastTime) / 1000); lastTime = now;
-      let dt = Math.min(rawDt, 0.05);
+      let dt = arrivalHold ? 0 : Math.min(rawDt, 0.05);
       const ownerBeforeInput = current;
       if (current === 'menu') gameMenu.updateGamepad(dt);
       else if (current === 'title' && titleScreen.isOpen) titleScreen.update();
@@ -1062,6 +1389,7 @@ export async function initApp(startup) {
       const title = current === 'title';
       const entity = controllerManager.getActiveEntity();
       if (riding) {
+        if(region.streetReady?.(entity.position.x,entity.position.z)===false)dt=0;
         elapsed += dt;
         if (streetDetails.signalClock) streetDetails.signalClock.value = elapsed;
         // Final logical actor poses reach native admission; city systems never push the rider mesh.
@@ -1113,9 +1441,23 @@ export async function initApp(startup) {
       eucHud.update(entity.controller, elapsed, promptDevice, entity.tricks?.label ?? ''); touchControls.setDown(entity.controller.crashed);
       if (nemesis) chaseHud.update(nemesis.hudView);
       if (riding && now >= nextPlayerSave) { savePlayerState(); nextPlayerSave = now + 5000; }
-      if (mapSystem.isFullMapOpen) { parkMapTargets(); return; }
+      if (mapSystem.isFullMapOpen) {
+        // After a map arrival the destination's street tiles and parked cars are prepared while the map is still
+        // open (the player is reading it), so closing it opens on a furnished street.
+        const at = entity.position;
+        if (parked && !mapClosing && !parked.readyAround(at)) { region.prepareStreets?.(at.x, at.z); parked.prepareAround(at, 8); }
+        parkMapTargets(); return;
+      }
+      if (arrivalHold) {
+        const at = entity.position;
+        region.prepareStreets?.(at.x, at.z); parked?.prepareAround(at, 8);
+        lastArrival.frames++;
+        const missing = arrivalMissing(at, arrivalHold.yaw);
+        if (missing.cars && performance.now() < arrivalHold.until) return;
+        endArrivalHold();
+      }
       const renderFrame = !bookingClearancePending && ((riding || title || current === 'booking')
-        && framePacer.shouldRender(now) || dirtyView || !warmedUp);
+        && framePacer.shouldRender(now) || dirtyView || (current === 'menu' && lightingSystem.streetFade) || !warmedUp);
       if (renderFrame) {
         graphics.apply(graphicsPreference.value);
         dirtyView = false; entity.prepareView?.(now); updateWorldView(elapsed);
@@ -1125,6 +1467,8 @@ export async function initApp(startup) {
           scene.traverse(object => { if (object.frustumCulled && !object.userData.sharesPipelineWith) { culled.push(object); object.frustumCulled = false; } });
           try { renderPipeline.render(); } finally {
             for (const object of culled) object.frustumCulled = true;
+            woodland?.update(cameraSystem.camera);
+            postcard?.update(cameraSystem.camera);
             if (nemesisWarming) { nemesis.endWarmup(); nemesisWarming = false; }
           }
         }
@@ -1135,6 +1479,10 @@ export async function initApp(startup) {
         graphicsLimit.removeAttribute('aria-busy');
         if (!warmedUp) {
           warmedUp = true; beginStage('Waiting for graphics to finish the first frame…', 'gpu');
+          // Full: the city's sound buffers are synthesised from here, one per task, while the GPU finishes the first
+          // frame, instead of in the Ride press (`?audioprep=0`: in the press, as before). Light starts on the title:
+          // synthesising during this wait raised the phone world's start-up peak (2 of 3 loads, +200-350 MiB RSS).
+          if (params.get('audioprep') !== '0' && !worldTier.light) audioSystem.prepareBuffers();
           firstFrameWork = firstFrameComplete();
           firstFrameWork.catch(graphicsFailed);
         }

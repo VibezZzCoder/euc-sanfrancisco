@@ -211,14 +211,15 @@ function hostFixture(enabled = true) {
     cameraSystem: { camera: { position: {} }, currentPos: {}, update: noop, _clearPointers: noop }, lightingSystem: { activePresetId: 'golden' },
     touchControls: { setEnabled: noop, setDown: noop },
     gamepadControls: { update: noop, setEnabled: noop, reset: noop }, audioSystem: { setPaused: noop, update: noop },
+    region: { streetReady: () => true },
     streetDetails: {}, trafficSystem: { update: noop }, highwayTraffic: { update: noop }, transit: { update: noop },
     nemesis: null, retireBookingSpawnProtection: noop, bookingScreen: { setSuspended: noop },
     city: { updateSceneCulling: noop, getLocationLabel: () => 'fixture' }, eucHud: { update: noop }, savePlayerState: noop, updateWorldView: noop,
     graphicsFailed: error => failures.push(error), promptDevice: 'keyboard', renderLocation: noop,
-    lightBoundary: null, lightNotice: null, parkMapTargets: noop };
+    lightBoundary: null, lightNotice: null, parkMapTargets: noop, parked: null };
   const runtime = new Function(...Object.keys(env), `
     let rendererBusy = false, stopped = false, pageAway = false, lastOwner = null, lifecycleReady = true;
-    let windowFocused = true, bookingSuspended = false, bookingClearancePending = false, dirtyView = false;
+    let windowFocused = true, bookingSuspended = false, bookingClearancePending = false, dirtyView = false, arrivalHold = null;
     let lastTime = null, elapsed = 0, titleElapsed = 0, frameCount = 0, fpsTimer = 0, nextPlayerSave = Infinity, warmedUp = true, currentFps = 0;
     ${section('  function owner()', '  function compileRider(')}
     renderStats = diagnostics;

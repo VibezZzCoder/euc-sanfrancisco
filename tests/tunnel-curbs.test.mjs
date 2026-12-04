@@ -12,7 +12,7 @@ import { drawing, release, crop } from './helpers/terrain-hitch-fixture.mjs';
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(`js/${name}.js`, root), 'utf8');
 const source = Object.fromEntries(['sf-geodata', 'city-config', 'terrain', 'road-network', 'drape',
-  'sf-ride-geometry', 'grade-separation', 'terrain-mesh', 'sf-ground'].map(name => [name, read(name)]));
+  'sf-ride-geometry', 'grade-separation', 'terrain-mesh', 'sf-stairs', 'sf-ground'].map(name => [name, read(name)]));
 const history = gitHistory(root, '67f0686');
 const baselineTest = optionalSourceTest(history.skip);
 const baseline = history.read('js/sf-ground.js');
@@ -24,7 +24,37 @@ const bounds = points => ({ minX: Math.min(...points.map(p => p.x)), maxX: Math.
   minZ: Math.min(...points.map(p => p.z)), maxZ: Math.max(...points.map(p => p.z)) });
 const block = (x, z, size = 4, park = 0) => ({ minX: x, maxX: x + size, minZ: z, maxZ: z + size, park,
   poly: [{ x, z }, { x, z: z + size }, { x: x + size, z: z + size }, { x: x + size, z }] });
-const curbMeshes = city => city.group.children.filter(m => /^SFCurb|^SFPark/.test(m.name));
+// Kerb tops, faces and lawns are drawn as ground pages (several 512 m cells per buffer, drawn by run meshes). Expand
+// every page back into the one-mesh-per-cell drawing it replaced: the cell's own vertex/normal bytes, its cell-local
+// index at the old width (32-bit only above 65,535 vertices), its own bounding sphere, in creation order, at the
+// position the pages occupy. Groups without pages (the committed baseline) pass through unchanged.
+const isRun = m => !!m.userData.groundPage || !!m.userData.sharesPipelineWith?.userData?.groundPage;
+function expandPages(children) {
+  const out = [], cells = [];
+  let at = -1;
+  for (const m of children) {
+    if (!isRun(m)) { out.push(m); continue; }
+    if (at < 0) at = out.length;
+    if (!m.userData.groundPage) continue;
+    const { start, count, first, size, order, spheres } = m.userData.groundPage.cells, g0 = m.geometry;
+    for (let k = 0; k < start.length; k++) {
+      const g = new THREE.BufferGeometry();
+      // Copied into this realm's typed arrays, as the old meshes' Three attributes were.
+      for (const key of ['position', 'normal']) g.setAttribute(key, new THREE.BufferAttribute(
+        new Float32Array(g0.attributes[key].array.subarray(first[k] * 3, (first[k] + size[k]) * 3)), 3));
+      const idx = new (size[k] > 65535 ? Uint32Array : Uint16Array)(count[k]);
+      for (let j = 0; j < count[k]; j++) idx[j] = g0.index.array[start[k] + j] - first[k];
+      g.setIndex(new THREE.BufferAttribute(idx, 1));
+      g.boundingSphere = spheres[k].clone();
+      const cell = new THREE.Mesh(g, m.material);
+      Object.assign(cell, { name: m.name, castShadow: m.castShadow, receiveShadow: m.receiveShadow, frustumCulled: m.frustumCulled });
+      cells.push([order[k], cell]);
+    }
+  }
+  if (at >= 0) out.splice(at, 0, ...cells.sort((a, b) => a[0] - b[0]).map(c => c[1]));
+  return out;
+}
+const curbMeshes = city => expandPages(city.group.children).filter(m => /^SFCurb|^SFPark/.test(m.name));
 const scenes = [];
 
 // Reconstruct only the two pre-broadphase loops in memory. No alternate geometry/clipping implementation:
@@ -93,9 +123,9 @@ function setup({ terrain, blocks, old = false, pier = true, groundSource = sourc
   const N = { THREE, Terrain: terrain, BLOCKS: blocks, CURB_H: .15,
     WATERFRONT_PIERS: pier ? [{ ring: block(2200, -1000).poly }] : [], GEO: { box: { name: 'CPU curb fixture' }, landmarks: {} },
     Addons: { mergeGeometries: geometries => { assert.equal(geometries.length, 1); return geometries[0]; } },
-    createWaterMaterial: material, createSidewalkMaterial: material, createCurbMaterial: material, createParkLawnMaterial: material };
+    flightConcrete: material, createWaterMaterial: material, createSidewalkMaterial: material, createCurbMaterial: material, createParkLawnMaterial: material };
   const load = realm(N);
-  load('sf-ride-geometry'); load('drape'); load('terrain-mesh', terrainSource);
+  load('sf-ride-geometry'); load('drape'); load('sf-stairs'); load('terrain-mesh', terrainSource);
   N.buildTerrainMesh = () => ({}); // Independently tested terrain drawing; this fixture isolates actual curb construction.
   load('sf-ground', old ? baseline : groundSource);
   const scene = new THREE.Group(); scenes.push(scene);
@@ -129,9 +159,10 @@ function actual(old, clipped, options = {}) {
 }
 
 function sameDrawing(a, b) {
-  assert.deepEqual(a.group.children.map(m => m.name), b.group.children.map(m => m.name), 'original draw ordering');
-  for (let i = 0; i < a.group.children.length; i++) {
-    const x = a.group.children[i], y = b.group.children[i];
+  const A = expandPages(a.group.children), B = expandPages(b.group.children);
+  assert.deepEqual(A.map(m => m.name), B.map(m => m.name), 'original draw ordering');
+  for (let i = 0; i < A.length; i++) {
+    const x = A[i], y = B[i];
     for (const key of ['position', 'normal', 'uv', 'index']) {
       const p = key === 'index' ? x.geometry.index : x.geometry.attributes[key];
       const q = key === 'index' ? y.geometry.index : y.geometry.attributes[key];
@@ -419,4 +450,72 @@ test.after(() => {
   const geometries = new Set(), materials = new Set();
   for (const scene of scenes) scene.traverse(o => { if (o.geometry) geometries.add(o.geometry); if (o.material) materials.add(o.material); });
   for (const resource of [...geometries, ...materials]) resource.dispose();
+});
+
+// city-coreground: the run meshes of a ground page draw exactly the cells the old per-cell mesh admitted (Three's
+// Frustum.intersectsObject on the cell's own bounding sphere), each cell once, from any camera; a shadow camera
+// collecting between the eye's collection and the eye's draw changes nothing; an unculled lead draws its page alone.
+test('ground pages draw exactly the cells the old per-cell frustum test admitted, once each, from 300 cameras', t => {
+  const { clipped } = fixtures(), group = clipped.city.group;
+  group.updateMatrixWorld(true);
+  const leads = group.children.filter(m => m.userData.groundPage);
+  const runsOf = lead => group.children.filter(m => m === lead || m.userData.sharesPipelineWith === lead);
+  const shape = leads.map(m => `${m.name}:${m.userData.groundPage.cells.start.length}`);
+  assert.ok(leads.length >= 3 && leads.some(m => m.userData.groundPage.cells.start.length >= 4), `non-vacuous pages ${shape}`);
+  for (const lead of leads) {
+    const g = lead.geometry;
+    assert.ok(g.attributes.position.count <= 65536 && g.index.array.BYTES_PER_ELEMENT === 2, 'every page keeps a 16-bit index');
+    assert.equal(runsOf(lead).length, lead.userData.groundPage.cells.start.length, 'one run mesh per cell');
+  }
+  const centres = leads.map(m => m.geometry.boundingSphere.center);
+  const lo = new THREE.Vector3(Math.min(...centres.map(c => c.x)) - 600, 0, Math.min(...centres.map(c => c.z)) - 600);
+  const hi = new THREE.Vector3(Math.max(...centres.map(c => c.x)) + 600, 0, Math.max(...centres.map(c => c.z)) + 600);
+  let seed = 12345;
+  const random = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
+  const frustumOf = camera => new THREE.Frustum().setFromProjectionMatrix(
+    new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem);
+  const place = camera => {
+    camera.position.set(lo.x + random() * (hi.x - lo.x), 2 + random() * 400, lo.z + random() * (hi.z - lo.z));
+    camera.lookAt(lo.x + random() * (hi.x - lo.x), random() * 60, lo.z + random() * (hi.z - lo.z));
+    camera.updateMatrixWorld(true); camera.updateProjectionMatrix();
+  };
+  let drawnCells = 0, saved = 0, partial = 0;
+  for (let view = 0; view < 300; view++) {
+    const eye = new THREE.PerspectiveCamera(30 + random() * 60, 0.5 + random() * 2, 0.5, 3000 + random() * 9000);
+    const sun = new THREE.OrthographicCamera(-200, 200, 200, -200, 1, 2000);
+    place(eye); place(sun);
+    const eyeFrustum = frustumOf(eye), sunFrustum = frustumOf(sun);
+    for (const lead of leads) {
+      const { start, count, spheres } = lead.userData.groundPage.cells, runs = runsOf(lead);
+      const expected = new Set();
+      for (let k = 0; k < start.length; k++) {
+        if (eyeFrustum.intersectsObject({ boundingSphere: spheres[k], matrixWorld: lead.matrixWorld }))
+          for (let j = start[k]; j < start[k] + count[k]; j++) expected.add(j);
+      }
+      const admitted = runs.filter(m => m.intersectsFrustum(eyeFrustum)); // renderer order: lead first
+      for (const m of runs) m.intersectsFrustum(sunFrustum); // a shadow collection before the eye's draw
+      const drawn = new Set();
+      for (const m of admitted) {
+        m.onBeforeRender(null, null, eye);
+        assert.equal(m.count, 1, 'no admitted run is empty');
+        for (let j = m.geometry.drawRange.start; j < m.geometry.drawRange.start + m.geometry.drawRange.count; j++) {
+          assert.ok(!drawn.has(j), 'no index drawn twice'); drawn.add(j);
+        }
+      }
+      assert.equal(drawn.size, expected.size);
+      for (const j of expected) assert.ok(drawn.has(j), 'every admitted cell is drawn');
+      const visible = spheres.filter(s => eyeFrustum.intersectsObject({ boundingSphere: s, matrixWorld: lead.matrixWorld })).length;
+      drawnCells += visible; saved += visible - admitted.length; partial += visible && visible < start.length;
+    }
+  }
+  t.diagnostic(JSON.stringify({ pages: shape, drawnCells, saved, partial }));
+  assert.ok(drawnCells > 300 && saved > 100 && partial > 50, `non-vacuous: ${drawnCells} cells, ${saved} draws saved, ${partial} partial pages`);
+  // Warm-up / pre-compile: the lead is drawn unculled and alone draws its whole page.
+  const lead = leads[0], runs = runsOf(lead), eye = new THREE.PerspectiveCamera();
+  lead.frustumCulled = false;
+  try {
+    assert.ok(runs.slice(1).every(m => !m.intersectsFrustum(frustumOf(eye))), 'other runs refuse while the lead is unculled');
+    lead.onBeforeRender(null, null, eye);
+    assert.deepEqual([lead.geometry.drawRange.start, lead.geometry.drawRange.count, lead.count], [0, lead.geometry.index.count, 1]);
+  } finally { lead.frustumCulled = true; }
 });

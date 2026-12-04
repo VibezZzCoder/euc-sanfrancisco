@@ -22,6 +22,8 @@ export const sourceHashes = { baseline: oldSource && hash(oldSource),
 export const FrozenSampler = oldSource && (await import('data:text/javascript;base64,' + Buffer.from(
   oldSource.replace(/from '(\.\/[^']+)'/g, (_, relative) => {
     const path = `js/${relative.slice(2)}`;
+    if (relative === './sf-support-store.js')
+      return `from 'data:text/javascript;base64,${Buffer.from(original(path)).toString('base64')}'`;
     assert.equal(hash(read(path)), hash(original(path)), `unchanged baseline dependency ${path}`);
     return `from '${new URL(path, ROOT).href}'`;
   })).toString('base64'))).SfTerrainSampler;
@@ -54,16 +56,11 @@ export function regionalBoxes() {
       records: new Int32Array(b.buffer.slice(b.byteOffset + 8 + n, b.byteOffset + b.length)) };
   });
   const source = original('js/region.js');
-  // e5753c8 follow-up changes only these two ownership callees. This older fixture
-  // deliberately keeps ordinary bodies: it measures prepared-wrapper packing alone.
-  assert.equal(read('js/region.js').toString().replace('ride?.addRegionalBox(', 'ride?.addBox(')
-    .replace('ride?.addRegionalPrism(', 'ride?.addPrism('), source, 'regional drawing/registration math is frozen');
+  // Both samplers receive this same frozen ordinary-body corpus; the separate
+  // regional-body differential exercises today's geometry and ownership calls.
   const start = source.indexOf('  const buildings=[],palette='), end = source.indexOf('  const buildingMeshes=', start);
   assert.ok(start > 0 && end > start, 'production registration block');
   const registry = original('js/sf-ride-geometry.js');
-  const currentRegistry = read('js/sf-ride-geometry.js').toString();
-  assert.equal(currentRegistry.slice(0, currentRegistry.indexOf('// Only region.js')),
-    registry.slice(0, registry.indexOf('// Only exact shared edges')), 'ordinary box/prism registration is frozen');
   const c = vm.createContext(vm.constants.DONT_CONTEXTIFY);
   Object.assign(c, { window: { NYC: {} }, data: { buildings } });
   vm.runInContext(registry, c, { filename: 'frozen/sf-ride-geometry.js' });

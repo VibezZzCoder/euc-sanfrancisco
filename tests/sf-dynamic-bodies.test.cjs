@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { readFileSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { createHash } = require('node:crypto');
+const { currentTrafficRules } = require('./helpers/traffic-oracle.cjs');
 const { loadTraffic } = require('./helpers/traffic-harness.cjs');
 const root = join(__dirname, '..');
 const donorOptions = name => ({ skip: !existsSync(join(root, `../slop-sanfrancisco/js/${name}.js`)) && `optional SF donor ${name}.js is unavailable` });
@@ -180,25 +180,8 @@ test('traffic never writes any player field or mesh; awareness reads actual hull
   assert.doesNotMatch(trafficSource, /collideWithPlayer|overlapWithPlayer|rideReservation|heldByRide|lastCollisionSpark|activeMode ===/);
 });
 
-test('SF navigation source matches the donor except the exact reviewed tunnel-height anchor repair', donorOptions('road-network'), () => {
-  const source = readFileSync(join(root, 'js/road-network.js'), 'utf8');
-  const donor = readFileSync(join(root, '../slop-sanfrancisco/js/road-network.js'), 'utf8');
-  const sha = text => createHash('sha256').update(text).digest('hex');
-  // dc2108c08a92841b40a787e1845923cc46af9b2f added ONLY this 22-line spans() block:
-  // stable DEM approach anchors for shared traffic/drawn tunnel floors. Do not mask the
-  // whole function: its original profile logic and all lane/junction/signal code remain donor-exact.
-  const start = '  // A single-valued DEM blends a portal', end = "  return { kind: 'tunnel'";
-  const verify = code => {
-    assert.equal(code.split(start).length, 2, 'one reviewed portal repair');
-    const a = code.indexOf(start), b = code.indexOf(end, a);
-    assert.ok(b > a, 'bounded portal repair');
-    assert.equal(sha(code.slice(a, b)), '0f1946f1d0e0b45df7fd1a58dd28b5caa0e150e89f15065508d118e6c32c6bec',
-      'exact dc2108c height repair');
-    assert.equal(code.slice(0, a) + code.slice(b), donor, 'all other navigation source remains donor-exact');
-  };
-  verify(source);
-  assert.throws(() => verify(source.replace('Math.abs(after - before) <= .05', 'Math.abs(after - before) <= .06')), /exact dc2108c/);
-  assert.throws(() => verify(source.replace('const LANE_W = 3.4;', 'const LANE_W = 3.5;')), /donor-exact/);
+// The graph, Stockton anchors and exact connector output are checked by tunnel-traffic.test.mjs.
+test('ordinary SF traffic retains its full car, bus and walker populations', () => {
   assert.equal(system.cars.length, 60); assert.equal(system.buses.length, 6); assert.equal(system.peds.length, 340);
 });
 
@@ -219,7 +202,7 @@ test('removing exclusive hero detail leaves every ordinary SF fleet geometry byt
 
 test('matched seeded ordinary traffic retains lane/junction/walker decisions after the taxi-exclusive hooks are pruned', donorOptions('traffic'), () => {
   const reference = readFileSync(join(root, '../slop-sanfrancisco/js/traffic.js'), 'utf8');
-  const baseline = loadTraffic({ seed: 621, trafficSource: reference }).system;
+  const baseline = loadTraffic({ seed: 621, trafficSource: currentTrafficRules(reference) }).system;
   const adapted = loadTraffic({ seed: 621 }).system;
   for (let i = 1; i <= 12; i++) {
     baseline.update(0.05, i * 0.05, focus);

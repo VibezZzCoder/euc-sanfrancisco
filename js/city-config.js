@@ -9,6 +9,118 @@
 // getIslandBoundsAtZ, MANHATTAN_COASTLINE) describe the detailed San Francisco land in the data box instead.
 
 const GEO = window.NYC.GEO;
+// Lombard's crooked block, designed rather than traced. The mapped shape points swing 15 m and run into the house
+// fronts; the block between the two public stairs leaves 15 m for a one-lane brick road (4.2 m), its kerbs and a
+// clipped hedge. Eight hairpins with 5.5 m centreline radii reach those limits. Block frame: t along the Hyde ->
+// Leavenworth axis (downhill), s across, positive south. The two links (Hyde -> mid node -> Leavenworth) receive the
+// tangent-intersection points (PIs) of the design; road-network.js trims each crooked station by its fillet's tangent
+// length, so traffic drives the same legs and arcs that js/sf-lombard.js draws and registers. Both intersections stay.
+function planCrookedBlock(graph) {
+  if (!graph) return null;
+  const links = graph.links.filter(l => l[7] & 64);
+  if (links.length !== 2) return null;
+  const west = [-1545.7, -1473.3], east = [-1400.6, -1496.2];
+  const L = Math.hypot(east[0] - west[0], east[1] - west[1]);
+  const ux = (east[0] - west[0]) / L, uz = (east[1] - west[1]) / L, nx = -uz, nz = ux;
+  const world = (t, s) => [west[0] + ux * t + nx * s, west[1] + uz * t + nz * s];
+  const local = (x, z) => [(x - west[0]) * ux + (z - west[1]) * uz, (x - west[0]) * nx + (z - west[1]) * nz];
+  // Corridor (block frame, metres): the stair cheeks on the garden side, the paving and its edge.
+  const C = { half: 2.1, kerb: 0.15, hedge: 0.45, northCheek: -9.68, southCheek: 5.3, start: 6.1, end: 141,
+    radius: 5.5, entryRadius: 7, first: 23.5, last: 122.5, northOuter: -11.75, southOuter: 7.37 };
+  const reach = C.half + C.kerb + C.hedge;
+  const target = [C.northCheek + reach, C.southCheek - reach];
+  const pis = [{ t: 0, s: 0 }, { t: 12, s: 2.2, r: C.entryRadius }];
+  for (let k = 0; k < 8; k++) pis.push({ t: C.first + (C.last - C.first) * k / 7, s: target[k % 2] * 1.25, r: C.radius, apex: k % 2 ? 1 : -1 });
+  pis.push({ t: 132.6, s: -3.2, r: C.entryRadius }, { t: L, s: 0 });
+  function fillets() {
+    for (let i = 1; i + 1 < pis.length; i++) {
+      const a = pis[i - 1], p = pis[i], b = pis[i + 1];
+      let it = p.t - a.t, is = p.s - a.s, ot = b.t - p.t, os = b.s - p.s;
+      const li = Math.hypot(it, is), lo = Math.hypot(ot, os);
+      it /= li; is /= li; ot /= lo; os /= lo;
+      const cross = it * os - is * ot, turn = Math.atan2(Math.abs(cross), it * ot + is * os), side = Math.sign(cross);
+      const T = p.r * Math.tan(turn / 2);
+      p.turn = turn; p.T = T;
+      p.in = [p.t - it * T, p.s - is * T]; p.out = [p.t + ot * T, p.s + os * T];
+      p.centre = [p.in[0] - is * side * p.r, p.in[1] + it * side * p.r];
+      p.side = side;
+    }
+  }
+  for (let iteration = 0; iteration < 80; iteration++) {
+    fillets();
+    for (const p of pis) if (p.apex) p.s += target[p.apex > 0 ? 1 : 0] - (p.centre[1] + p.apex * p.r);
+  }
+  fillets();
+  // Centreline stations: straights every 0.5 m or less, arcs every 0.4 m of centreline or less.
+  const stations = [];
+  const push = (t, s, heading, curvature) => {
+    const last = stations.at(-1);
+    const sigma = last ? last.sigma + Math.hypot(t - last.t, s - last.s) : 0;
+    if (last && sigma - last.sigma < 1e-9) return;
+    const [x, z] = world(t, s);
+    stations.push({ t, s, x, z, sigma, heading, curvature });
+  };
+  let from = [pis[0].t, pis[0].s];
+  for (let i = 1; i < pis.length; i++) {
+    const p = pis[i], to = i + 1 < pis.length ? p.in : [p.t, p.s];
+    const dt = to[0] - from[0], ds = to[1] - from[1], length = Math.hypot(dt, ds), n = Math.max(1, Math.ceil(length / 0.5));
+    const heading = Math.atan2(ds, dt);
+    for (let k = 0; k < n; k++) push(from[0] + dt * k / n, from[1] + ds * k / n, heading, 0);
+    if (i + 1 === pis.length) { push(to[0], to[1], heading, 0); break; }
+    const a0 = Math.atan2(p.in[1] - p.centre[1], p.in[0] - p.centre[0]);
+    const steps = Math.max(2, Math.ceil(p.r * p.turn / 0.4));
+    for (let k = 0; k < steps; k++) {
+      const a = a0 + p.side * p.turn * k / steps;
+      push(p.centre[0] + p.r * Math.cos(a), p.centre[1] + p.r * Math.sin(a), a + p.side * Math.PI / 2, p.side / p.r);
+    }
+    from = p.out;
+  }
+  // The middle graph node sits halfway along the straight between the third and fourth hairpins.
+  const mid = [(pis[4].out[0] + pis[5].in[0]) / 2, (pis[4].out[1] + pis[5].in[1]) / 2];
+  const inner = pis.slice(1, -1);
+  const flat = list => list.flatMap(p => world(p.t, p.s));
+  const toHyde = inner.filter(p => p.t < mid[0]).reverse(), toLeavenworth = inner.filter(p => p.t > mid[0]);
+  let midNode = -1;
+  // Shared node of the two links: the middle. Each link's shape runs from its node a to its node b.
+  const ends = links.map(l => [l[0], l[1]]), shared = ends[0].find(i => ends[1].includes(i));
+  for (const link of links) {
+    const [a, b] = link, other = a === shared ? b : a;
+    const [to] = local(graph.nodes[2 * other], graph.nodes[2 * other + 1]);
+    const toward = to > L / 2 ? toLeavenworth : toHyde; // ordered from the middle outward
+    link[6] = flat(a === shared ? toward : toward.slice().reverse());
+  }
+  // The mapped middle node is also Montclair Terrace's mouth. The designed road no longer passes there: Lombard's
+  // two links meet at a new node on their own straight, and Montclair Terrace ends at the north stair's house-side
+  // edge (a pedestrian opening; cars no longer turn into it from the hairpins).
+  midNode = graph.nodes.length / 2;
+  graph.nodes.push(...world(mid[0], mid[1]));
+  graph.control?.push(0); graph.stopMask?.push(0);
+  for (const link of links) { if (link[0] === shared) link[0] = midNode; if (link[1] === shared) link[1] = midNode; }
+  // Montclair's mapped node stays where it is (the street, cut off from Lombard, is not in the traffic network; no node
+  // or link moves, so every other node keeps its id: road-network.js); its mouth is where its centreline crosses the
+  // north house edge.
+  let montclair = local(graph.nodes[2 * shared], graph.nodes[2 * shared + 1]);
+  for (const link of graph.links) {
+    if (link[7] & 64 || (link[0] !== shared && link[1] !== shared)) continue;
+    const other = link[0] === shared ? link[1] : link[0], shape = link[6];
+    const far = !shape.length ? [graph.nodes[2 * other], graph.nodes[2 * other + 1]]
+      : link[0] === shared ? [shape[0], shape[1]] : [shape[shape.length - 2], shape[shape.length - 1]];
+    const [t0, s0] = local(graph.nodes[2 * shared], graph.nodes[2 * shared + 1]), [t1, s1] = local(far[0], far[1]);
+    const u = (C.northOuter - s0) / (s1 - s0);
+    if (u > 0 && u < 1) montclair = [t0 + (t1 - t0) * u, C.northOuter];
+  }
+  const trims = inner.map(p => ({ xz: world(p.t, p.s), T: p.T }));
+  return { axis: { west, east, length: L, ux, uz, nx, nz }, corridor: C, pis, stations, world, local, montclair, midNode, mappedMid: shared,
+    // A crooked station's stop-back: its fillet's tangent length, so the connector curve is the drawn arc.
+    trimAt(x, z) { for (const p of trims) if (Math.abs(p.xz[0] - x) < 1e-6 && Math.abs(p.xz[1] - z) < 1e-6) return p.T; } };
+}
+window.NYC.lombardPlan = planCrookedBlock(GEO.roadGraph);
+// The ground Lombard's site rebuilds (js/sf-lombard.js): furniture, stoops and street trees keep off it.
+if (window.NYC.lombardPlan) {
+  const { corridor: C, local } = window.NYC.lombardPlan;
+  window.NYC.siteOwns = (x, z, pad = 0) => { const [t, s] = local(x, z);
+    return t >= C.start - pad && t <= C.end + pad && s >= C.northOuter - pad && s <= C.southOuter + pad; };
+}
 const toPts = (flat) => {
   const out = [];
   for (let i = 0; i < flat.length; i += 2) out.push({ x: flat[i], z: flat[i + 1] });
@@ -280,6 +392,21 @@ for (const b of BLOCKS) b.district = districtAt(b.cx, b.cz);
 // Landmarks (real footprints from OpenStreetMap) and teleports
 // ---------------------------------------------------------------------------------------------------------------------
 const LANDMARK_SITES = GEO.landmarks;
+// The fixed alignment is shared by the revolving disc and the last approach
+// joint. A second approach switches into that alignment outside the rim.
+const cableTables = [
+  // Heading points away from the disc into the approaching line (+z = 0).
+  // Taylor's mapped pin leaves only 3.19 m to the sidewalk; moving 5.5 m
+  // back along the axis fits the deck AND its paving collar between kerbs.
+  ['Powell & Market', -9.4, -59.7, 0],
+  ['Hyde & Beach', 28, 20.7, 0],
+  ['Taylor & Bay', Math.sin(-Math.PI/15), Math.cos(-Math.PI/15), -5.5]
+].flatMap(([terminal, dx, dz, shift]) => {
+  const name = `Cable Car Turntable (${terminal})`, site = LANDMARK_SITES[name];
+  const yaw = Math.atan2(dx, dz);
+  return site ? [{name, terminal, x: site.x + shift * Math.sin(yaw), z: site.z + shift * Math.cos(yaw),
+    yaw, radius: 4.25, apron: 4.85}] : [];
+});
 // The road graph node where two named streets meet (DataSF names), or null
 function junction(nameA, nameB) {
   const ids = new Map();
@@ -375,7 +502,7 @@ const NYC_LANDMARKS = [
   ['unionsquare', 'Union Square', 'Union Square', 'Union Square', 'Union Square'],
   ['dragongate', 'Dragon Gate', 'Dragon Gate', 'Dragon Gate', 'Chinatown'],
   ['cityhall', 'City Hall', 'City Hall', 'San Francisco City Hall', 'Civic Center'],
-  ['oraclepark', 'Oracle Park', 'Oracle Park', 'Oracle Park', 'South Beach']
+  ['oraclepark', 'Ballpark at China Basin', 'Ballpark at China Basin', 'Oracle Park', 'South Beach']
 ]
   .filter(([, , , osm]) => LANDMARK_SITES[osm])
   .map(([id, name, short, osm, district]) => ({ id, name, short, x: LANDMARK_SITES[osm].x, z: LANDMARK_SITES[osm].z, district }));
@@ -491,7 +618,7 @@ Object.assign(window.NYC, {
   ROADS,
   RG_FLAGS,
   NYC_LANDMARKS,
-  LANDMARK_SITES,
+  LANDMARK_SITES, cableTables,
   TELEPORT_LOCATIONS,
   ISLAND_BOUNDS,
   LANDMARK_BLOCKS,

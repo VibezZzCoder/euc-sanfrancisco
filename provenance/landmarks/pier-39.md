@@ -17,5 +17,5 @@
 - OpenStreetMap via Overpass
 
 ## Model (P5)
-**Skipped:** no heights in OSM or the sources; the pier itself is in the core's piers (P1).
+Originally skipped: there were no surveyed shop heights. The present model fits 38 two-level timber shop volumes within the committed DataSF retail footprints. The pedestrian walk follows the DEM peninsula; the carousel occupies the round court record (433). Individual tenancy, gable and gallery heights, moorings, float and sea lion positions, and the carousel detailing are estimates. No private retail artwork is reproduced.
 > Retained upstream model/source notes; see [provenance scope](INDEX.md).

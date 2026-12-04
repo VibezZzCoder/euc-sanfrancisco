@@ -13,7 +13,9 @@ const root = new URL('../', import.meta.url), read = name => fs.readFileSync(new
 const baselineRef = '2a4cf854b75249ec9ba8a6a5ca1d2cec97ad57d9';
 const history = gitHistory(root, baselineRef);
 const moduleOf = source => import('data:text/javascript;base64,' + Buffer.from(source.replace("from 'three/webgpu'",
-  `from '${new URL('../vendor/three/build/three.webgpu.js', import.meta.url).href}'`)).toString('base64'));
+  `from '${new URL('../vendor/three/build/three.webgpu.js', import.meta.url).href}'`).replace("from './sf-open-ground.js'",
+  `from '${new URL('../js/sf-open-ground.js', import.meta.url).href}'`).replace("from './geometry-residency.js'",
+  `from '${new URL('../js/geometry-residency.js', import.meta.url).href}'`)).toString('base64'));
 const current = await moduleOf(read('js/sf-light-terrain.js').toString());
 function binary(b) {
   const offset = 8 + b.readUInt32LE(4);
@@ -28,9 +30,21 @@ function budget(g) {
     position: g.attributes.position.array.byteLength, color: g.attributes.color.array.byteLength,
     normal: g.attributes.normal.array.byteLength, index: g.index.array.byteLength, indexType: g.index.array.constructor.name };
 }
-function equalGeometry(a, b) {
+// Intended edit (city-openground, 2026-11-30): vertex colours carry the open-ground tint, which only ever dries
+// the ground (green minus red never grows); `tint` counts the vertices it changed. Everything else stays exact.
+function driedColours(a, b, tint) {
+  const ac = a.attributes.color.array, bc = b.attributes.color.array;
+  for (let k = 0; k < ac.length; k += 3) {
+    if (ac[k] === bc[k] && ac[k + 1] === bc[k + 1] && ac[k + 2] === bc[k + 2]) continue;
+    assert.ok(bc[k + 1] - bc[k] <= ac[k + 1] - ac[k] + 1e-6, `colour ${k / 3} is greener than before`); tint.count++;
+  }
+}
+function equalGeometry(a, b, tint = null) {
   assert.deepEqual(budget(a), budget(b));
-  for (const key of Object.keys(a.attributes)) assert.equal(hash(a.attributes[key].array), hash(b.attributes[key].array), key);
+  for (const key of Object.keys(a.attributes)) {
+    if (key === 'color' && tint) { driedColours(a, b, tint); continue; }
+    assert.equal(hash(a.attributes[key].array), hash(b.attributes[key].array), key);
+  }
   assert.equal(hash(a.index.array), hash(b.index.array), 'index order');
   assert.deepEqual(a.boundingBox, b.boundingBox); assert.deepEqual(a.boundingSphere, b.boundingSphere);
 }
@@ -115,11 +129,21 @@ test('committed baseline comparison: same data payload, geometry budgets, index 
     const a = before.buildLightTerrain(new THREE.Scene(), world(old));
     const b = current.buildLightTerrain(new THREE.Scene(), world(light));
     try {
-      assert.equal(a.group.children.length, b.group.children.length);
+      const submitted = () => a.group.children.filter(mesh => mesh.geometry.index.count > 0);
+      assert.equal(submitted().length, b.group.children.length);
       const ag = a.group.children[1].geometry, bg = b.group.children[1].geometry;
       assert.deepEqual(budget(bg), budget(ag));
       assert.equal(hash(bg.index.array), hash(ag.index.array));
-      assert.equal(hash(bg.attributes.color.array), hash(ag.attributes.color.array));
+      // Intended edit (city-openground, 2026-11-30): wild open spaces carry the open-ground tint
+      // (lightOpenGround). Colours are unchanged wherever its weight is zero; elsewhere they move toward dry grass.
+      const ac = ag.attributes.color.array, bc = bg.attributes.color.array;
+      let unchanged = 0, tinted = 0;
+      for (let k = 0; k < bg.attributes.position.count; k++) {
+        const p = bg.attributes.position, w = current.lightOpenGround(light.horizon, p.getX(k), p.getY(k), p.getZ(k)).wild;
+        if (w < 1e-6) { for (let c = 0; c < 3; c++) assert.ok(Math.abs(bc[k * 3 + c] - ac[k * 3 + c]) < 1e-5, `colour ${k}`); unchanged++; }
+        else tinted++;
+      }
+      assert.ok(unchanged > 0, `${unchanged} unchanged / ${tinted} tinted horizon vertices`);
       const ap = ag.attributes.position, bp = bg.attributes.position, an = ag.attributes.normal, bn = bg.attributes.normal;
       let moved = 0, changedNormals = 0;
       const h = light.horizon, penultimateX = h.x0 + (h.w - 2) * h.step, penultimateZ = h.z0 + (h.h - 2) * h.step;
@@ -135,18 +159,21 @@ test('committed baseline comparison: same data payload, geometry budgets, index 
         }
       }
       assert.equal(moved, h.w + h.h - 1); assert.ok(changedNormals > 0);
-      const phases = [];
+      const phases = [], tint = { count: 0 };
       for (const rider of [null, { x: 4999, z: 9999 }, { x: -238.2, z: 2698.01 }]) {
         if (rider) { a.update(null, 0, rider); b.update(null, 0, rider); }
-        assert.equal(a.group.children.length, b.group.children.length);
+        const original = submitted();
+        assert.equal(original.length, b.group.children.length);
         let bytes = 0, vertices = 0, indices = 0;
-        for (let i = 0; i < a.group.children.length; i++) {
-          const x = a.group.children[i].geometry, y = b.group.children[i].geometry;
-          if (i !== 1) equalGeometry(x, y);
+        for (let i = 0; i < original.length; i++) {
+          const x = original[i].geometry, y = b.group.children[i].geometry;
+          assert.ok(y.index.count > 0);
+          if (i !== 1) equalGeometry(x, y, tint);
           const q = budget(y); bytes += q.position + q.color + q.normal + q.index; vertices += q.vertices; indices += q.indices;
         }
         phases.push({ rider, geometries: b.group.children.length, vertices, indices, typedBytesBefore: bytes, typedBytesAfter: bytes });
       }
+      assert.ok(tint.count > 0, 'the open-ground tint reaches the phone world\'s hills');
       const oldProvenance = JSON.parse(history.read('provenance/light-terrain.json'));
       t.diagnostic(JSON.stringify({ baselineRef, samples: h.w * h.h, moved, changedNormals,
         horizonBefore: budget(ag), horizonAfter: budget(bg), phases,
@@ -156,3 +183,25 @@ test('committed baseline comparison: same data payload, geometry budgets, index 
         gzipBefore: oldProvenance.outputs['data/light-terrain.bin.gz'].bytes, gzipAfter: read('data/light-terrain.bin.gz').length }));
     } finally { dispose(a); dispose(b); }
   });
+
+test('rebuilt chunks keep the compact vertex formats the boot chunks were given (one layout, compiled in the warm-up)', async () => {
+  const { compactVertexAttribute } = await import('../js/geometry-residency.js');
+  const formats = view => view.group.children.filter(m => m.name === 'SFRegionGroundChunk').map(m => {
+    const { normal, color } = m.geometry.attributes;
+    return `${normal.array.constructor.name}x${normal.itemSize}${normal.normalized ? 'n' : ''}/${color.array.constructor.name}x${color.itemSize}${color.normalized ? 'n' : ''}`;
+  });
+  for (const pack of [false, true]) {
+    const view = current.buildLightTerrain(new THREE.Scene(), world(light));
+    try {
+      if (pack) for (const m of view.group.children) if (m.name === 'SFRegionGroundChunk')
+        for (const name of ['normal', 'color']) m.geometry.setAttribute(name, compactVertexAttribute(name, m.geometry.attributes[name], THREE.BufferAttribute));
+      const boot = new Set(formats(view));
+      assert.equal(boot.size, 1);
+      for (const rider of [{ x: 4999, z: 9999 }, { x: -238.2, z: 2698.01 }]) {
+        view.update(null, 0, rider);
+        assert.deepEqual(new Set(formats(view)), boot, `rebuild at ${rider.x},${rider.z}`);
+      }
+      assert.ok(view.group.children.filter(m => m.name === 'SFRegionGroundChunk').length > 2, 'a near patch was built');
+    } finally { dispose(view); }
+  }
+});

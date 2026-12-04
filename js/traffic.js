@@ -86,10 +86,54 @@ function createBusDestinationTexture() {
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
+// A street car's sun-shadow caster from its distant body: SLICES slices along the length, each as high as the body's
+// highest point and as wide as its widest point in that slice, joined into one closed prism standing on the body's
+// lowest point, then drawn in (INSET) so the body's own sunlit faces lie well outside it and the shadow map's depth
+// bias cannot put them in its shadow (at 6% under the roof a car pitched on Lombard's block shaded its own roof). The
+// ground shadow keeps the body's outline within some 15 cm at midday; it is shorter at a low sun.
+function buildCarCasterGeometry(proxy, SLICES = 10, INSET = { width: 0.84, height: 0.82, length: 0.95 }) {
+  const pos = proxy.attributes.position, n = pos.count;
+  let z0 = Infinity, z1 = -Infinity, y0 = Infinity;
+  for (let i = 0; i < n; i++) { z0 = Math.min(z0, pos.getZ(i)); z1 = Math.max(z1, pos.getZ(i)); y0 = Math.min(y0, pos.getY(i)); }
+  const top = new Float32Array(SLICES).fill(y0), half = new Float32Array(SLICES);
+  for (let i = 0; i < n; i++) {
+    const k = Math.min(SLICES - 1, Math.floor((pos.getZ(i) - z0) / (z1 - z0) * SLICES));
+    top[k] = Math.max(top[k], pos.getY(i)); half[k] = Math.max(half[k], Math.abs(pos.getX(i)));
+  }
+  // profile points: both ends and every slice centre
+  const zm = (z0 + z1) / 2, zs = [], hs = [], ws = [];
+  const point = (z, k) => { zs.push(zm + (z - zm) * INSET.length); hs.push(y0 + (top[k] - y0) * INSET.height); ws.push(half[k] * INSET.width); };
+  point(z0, 0);
+  for (let k = 0; k < SLICES; k++) point(z0 + (z1 - z0) * (k + 0.5) / SLICES, k);
+  point(z1, SLICES - 1);
+  const P = zs.length;
+  const v = [], idx = [];
+  // per profile point: 0 left bottom, 1 left top, 2 right top, 3 right bottom
+  for (let e = 0; e < P; e++) v.push(-ws[e], y0, zs[e], -ws[e], hs[e], zs[e], ws[e], hs[e], zs[e], ws[e], y0, zs[e]);
+  const q = (a, b, c, d) => idx.push(a, b, c, a, c, d);
+  for (let e = 0; e < P - 1; e++) {
+    const i = e * 4, j = i + 4;
+    q(i + 1, j + 1, j + 2, i + 2); // top
+    q(i, j, j + 1, i + 1);         // left side
+    q(i + 3, i + 2, j + 2, j + 3); // right side
+  }
+  const last = (P - 1) * 4;
+  q(0, 1, 2, 3); q(last + 3, last + 2, last + 1, last); // ends
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+  g.setIndex(idx);
+  return g;
+}
+
 // opts.headless: simulate only (no rendering, lights or sparks), for tests/traffic-sim.test.cjs; opts.network: the road
 // network already built (main.js shares it with the street details), else built here
 function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
   const headless = !!opts.headless;
+  // Extra instance capacity for the outer-city bubble (js/sf-outer-traffic.js, Full world only, ?outerlife=0 turns it
+  // off): { cars: { taxi, sedan, suv, van }, peds }. Same meshes and draws; null leaves every downtown buffer as it was.
+  const outerCap = opts.outer || null;
+  const outerCars = outerCap ? Object.values(outerCap.cars || {}).reduce((a, b) => a + b, 0) : 0;
+  let outerSim = null;
   const group = new THREE.Group();
   group.name = 'ManhattanTrafficAndPedestrians';
 
@@ -251,18 +295,19 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
   // reads: brake lights, left (+x) & right (-x) turn signals, livery (1 = NYPD).
   const bodies = {};
   for (const [kind, geo, count, mat] of [['taxi', taxiGeo, taxiCount, taxiMat], ['sedan', sedanGeo, sedanCount, sedanMat], ['suv', suvGeo, suvCount, suvMat], ['van', vanGeo, vanCount, vanMat]]) {
-    const n = Math.max(1, count);
-    const lodMesh = (g) => {
+    const n = Math.max(1, count) + (outerCap?.cars?.[kind] || 0);
+    const nFar = Math.max(1, count) + (outerCap ? (outerCap.farBody ? (kind === outerCap.farBody ? outerCars : 0) : outerCap.cars?.[kind] || 0) : 0);
+    const lodMesh = (g, n) => {
       g.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
       g.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
       return new THREE.InstancedMesh(g, mat, n);
     };
-    bodies[kind] = { near: lodMesh(geo), far: lodMesh(buildCarProxyGeometry(BODY_SPECS[kind])) };
+    bodies[kind] = { near: lodMesh(geo, n), far: lodMesh(buildCarProxyGeometry(BODY_SPECS[kind]), nFar) };
   }
   const bodyMeshes = Object.values(bodies).flatMap((b) => [b.near, b.far]);
 
-  const carWheelLeftInst = new THREE.InstancedMesh(carWheelLeftGeo, carWheelMat, NUM_CARS * 2);
-  const carWheelRightInst = new THREE.InstancedMesh(carWheelRightGeo, carWheelMat, NUM_CARS * 2);
+  const carWheelLeftInst = new THREE.InstancedMesh(carWheelLeftGeo, carWheelMat, (NUM_CARS + outerCars) * 2);
+  const carWheelRightInst = new THREE.InstancedMesh(carWheelRightGeo, carWheelMat, (NUM_CARS + outerCars) * 2);
 
   // 3D Collision Spark & Debris Particle Pool
   const MAX_SPARKS = 120;
@@ -297,13 +342,48 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
 
   // NYPD roof light bars (the blue & white livery is painted by the sedan material from the instance's carState)
   const nypdBarInst = new THREE.InstancedMesh(patrolBarGeo, createLightbarMaterial(), Math.max(1, nypdCount));
-  const carShadowInst = new THREE.InstancedMesh(unitPlane, contactShadowMat, NUM_CARS);
+  const carShadowInst = new THREE.InstancedMesh(unitPlane, contactShadowMat, NUM_CARS + outerCars);
   carShadowInst.renderOrder = 998;
 
-  for (const m of bodyMeshes) m.castShadow = m.receiveShadow = true;
-  nypdBarInst.castShadow = true;
-  carWheelLeftInst.castShadow = carWheelLeftInst.receiveShadow = true;
-  carWheelRightInst.castShadow = carWheelRightInst.receiveShadow = true;
+  // Sun shadows of the cars come from one stand-in mesh (below), not from the bodies, wheels and light bars: one draw
+  // per shadow cascade for every street car instead of one per mesh and cascade.
+  // RULE (downtown and outer, every tier, independent of ?outerlife): sedans, SUVs, vans, taxis and robotaxis cast
+  // only through this stand-in; buses, cable cars and streetcars keep their own meshes as direct casters; a crowd's far
+  // level (PersonCrowd, beyond 34 m) casts no sun shadow; freeway cars keep their own 'Highway vehicle shadow'. A new
+  // street car body type gets a casterFit entry, not castShadow.
+  for (const m of bodyMeshes) { m.castShadow = false; m.receiveShadow = true; }
+  nypdBarInst.castShadow = false;
+  carWheelLeftInst.castShadow = false; carWheelLeftInst.receiveShadow = true;
+  carWheelRightInst.castShadow = false; carWheelRightInst.receiveShadow = true;
+  // The stand-in: the sedan's distant body reduced to its side profile, solid down to the road (so no lit gap opens
+  // under a car's shadow), drawn only on the shadow-proxy layer and fitted per instance to each body type's own length,
+  // width and height (casterFit: the sedan proxy's box onto the type's proxy box). 70 triangles; the proxy itself has
+  // about 490 and the caster is drawn again in every cascade.
+  const casterProxy = buildCarProxyGeometry(BODY_SPECS.sedan), casterGeo = buildCarCasterGeometry(casterProxy);
+  casterProxy.computeBoundingBox(); // the fit maps the proxy's box (not the inset caster's) onto each type's box
+  const casterFrom = casterProxy.boundingBox;
+  casterProxy.dispose();
+  const casterFit = {};
+  for (const kind of ['taxi', 'sedan', 'suv', 'van']) {
+    // the type's body without roof fittings (a taxi sign, a robotaxi's sensor dome): fitted to those, the prism stood
+    // above the roof and shaded it
+    const plain = buildCarProxyGeometry({ ...BODY_SPECS[kind], sign: false, sensors: false });
+    plain.computeBoundingBox();
+    const box = plain.boundingBox;
+    plain.dispose();
+    const from = casterFrom, fit = new THREE.Matrix4();
+    const sx = (box.max.x - box.min.x) / (from.max.x - from.min.x);
+    const sy = (box.max.y - box.min.y) / (from.max.y - from.min.y);
+    const sz = (box.max.z - box.min.z) / (from.max.z - from.min.z);
+    fit.makeScale(sx, sy, sz).setPosition(box.min.x - from.min.x * sx, box.min.y - from.min.y * sy, box.min.z - from.min.z * sz);
+    casterFit[kind] = fit;
+  }
+  const carCasterInst = new THREE.InstancedMesh(casterGeo, new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide }), NUM_CARS + outerCars);
+  carCasterInst.name = 'Street car shadow';
+  carCasterInst.castShadow = true;
+  carCasterInst.receiveShadow = false;
+  carCasterInst.layers.set(window.NYC.SHADOW_PROXY_LAYER ?? 3);
+  const casterMatrix = new THREE.Matrix4(), bodyPose = new THREE.Matrix4();
 
   group.add(
     ...bodyMeshes,
@@ -353,7 +433,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
   // =========================================================================
   // One instanced draw per level of detail; every pedestrian has a PersonRig that plants its footsteps on the
   // sidewalk (no sliding), with their own build, height, sex, hair, clothes and gait
-  const pedCrowd = new PersonCrowd(NUM_PEDS);
+  const pedCrowd = new PersonCrowd(NUM_PEDS + (outerCap?.peds || 0));
   const hash = (i, salt) => {
     const v = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453;
     return v - Math.floor(v);
@@ -367,6 +447,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     peds.push({
       dynamicBody: {}, bodyScale: scale, bodyGirth: girth,
       placed: false,
+      plazaWalker: i>0 && i%67===0,
       crossesStreets: i % 6 === 0, // walks back and forth over a signalized crosswalk
       x: 0,
       z: 0,
@@ -403,7 +484,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
   group.add(...pedCrowd.meshes);
 
   // Add vehicle contact shadows last + pre-allocated Clustered SpotLight / PointLight pools
-  group.add(carShadowInst, busShadowInst);
+  group.add(carShadowInst, busShadowInst, carCasterInst);
 
   const HEADLIGHT_POOL_SIZE = 96;
   const NYPD_LIGHT_POOL_SIZE = 6;
@@ -434,7 +515,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
   }
 
   // Nothing shows until it has been placed
-  const carInstances = [...bodyMeshes, carWheelLeftInst, carWheelRightInst, nypdBarInst, carShadowInst];
+  const carInstances = [...bodyMeshes, carWheelLeftInst, carWheelRightInst, nypdBarInst, carShadowInst, carCasterInst];
   const busInstances = [busBodyInst, busHeaderInst, busWheelLeftInst, busWheelRightInst, busShadowInst];
   for (const inst of [...carInstances, ...busInstances, sparkInst]) {
     inst.frustumCulled = false;
@@ -695,6 +776,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
       const m = e.moves[k];
       let w = m.turn === 'S' ? (v.bus ? 8 : 3) : 1;
       if (v.bus && m.turn !== 'S' && m.to.lanes.length < 2) w *= 0.05;
+      if ((v.bus || v.bodyType === 'van') && m.to.speedCap < 3) w = 0; // Lombard's hairpins: cars only
       if (fromLane) {
         if (m.out[v.lane] < 0) w = 0;
       } else if (Math.abs(nearestLane(m, v.lane) - v.lane) * 22 > e.len - v.s) {
@@ -1147,7 +1229,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     }
     accelerate(v);
     const speed = v.speed;
-    v.speed = Math.max(0, v.speed + v.acc * dt);
+    // A posted cap applies to the integrated motion as well as the driver's
+    // target speed (driver variation and the minimum bend speed can exceed it).
+    const postedLimit = Math.min(v.edge.speedCap ?? Infinity, v.conn ? v.move.to.speedCap ?? Infinity : Infinity);
+    v.speed = Math.min(postedLimit, Math.max(0, v.speed + v.acc * dt));
     let ds = v.speed * dt;
     if (ds > v.gap - 0.3) {
       // never into the vehicle ahead
@@ -1279,7 +1364,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     if (v.edge.bore && !v.conn) v.gradeRoll = 0;
     else if (window.NYC.Terrain && window.NYC.Terrain.loaded) {
       window.NYC.Terrain.normalAt(v.x, v.z, _normal);
-      const across = (_normal.x * v.tz - _normal.z * v.tx) / Math.max(_normal.y, 0.2); // rise to the left, per metre
+      // rise toward the vehicle's local +x side, per metre (local +x = (tz, -tx)): a positive roll lifts that side, and
+      // placeWheels lifts the +x wheels by the same amount (the sign was reversed until 2026-11-29: wheels 6 cm off)
+      const across = (_normal.z * v.tx - _normal.x * v.tz) / Math.max(_normal.y, 0.2);
       v.gradeRoll = clamp(Math.atan(across), -0.07, 0.07);
     }
     v.pitchVel += ((-0.008 * v.acc - v.pitch) * 68.0 - v.pitchVel * 10.8) * dt;
@@ -1381,7 +1468,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
   function spawnVehicle(v, rMin, rMax, hidden) {
     for (let attempt = 0; attempt < 12; attempt++) {
       const e = nearEdges[Math.floor(Math.random() * nearEdges.length)];
-      if (!e || (v.bus && e.axis !== 'ave') || e.len < 2 * v.half + 10) continue;
+      if (!e || (v.bus && e.axis !== 'ave') || (v.bodyType === 'van' && e.speedCap < 3) || e.len < 2 * v.half + 10) continue;
       const lane = Math.floor(Math.random() * e.lanes.length);
       const s = v.half + 5 + Math.random() * (e.len - 2 * v.half - 10);
       const x = e.sx + e.dx * s + e.rx * e.lanes[lane];
@@ -1408,22 +1495,47 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
   // Along the sidewalk on either side of edge e, between its crosswalks: every 1.5 m on the curb island
   // (city-config.js blockAt) and clear of obstacles
   const { blockAt } = window.NYC;
+  const levelEnoughToStand = (x, z) => !(window.NYC.Terrain?.slopeAt?.(x,z) > .40);
   const pedestrianSocial = window.NYC.createSfPedestrianSocial({ ground: pedGround, clear: walkable2D, blockAt });
   function interruptPedConversation(p) { pedestrianSocial.interrupt(p, clock); }
+  // The track functions lay out a candidate in `track` and leave its validation pending (`trackValid`): spawnPed
+  // first tests the cheap facts of the chosen point (distance, out of view, exclusions), then the track. The same
+  // candidates are accepted as when the track was validated first; only the order of the tests differs. (Validating
+  // first cost 10 ms a frame looking over the city from the Painted Ladies: 15,700 slope lookups for points in view.)
+  let pending = 0, pendingEdge = null; // 0 nothing to check, 1 sidewalk along pendingEdge, 2 crosswalk
   function sidewalkTrack(e) {
     if (e.noWalk || e.bore) return false; // stairs (Lombard's crooked block), tunnels and bridges
     const off = (Math.random() < 0.5 ? 1 : -1) * (e.half + 1.4 + Math.random() * 2.6);
     const ax = e.sx + e.rx * off;
     const az = e.sz + e.rz * off;
+    Object.assign(track, { ax, az, ux: e.dx, uz: e.dz, len: e.len, node: null, side: 0, line: 0 });
+    pending = 1; pendingEdge = e;
+    return true;
+  }
+  // Along the whole track: every 1.5 m on a curb island (not a rail median), walkable and level enough to stand
+  function sidewalkValid(e) {
+    const { ax, az } = track;
     for (let s = 0; s < e.len + 1.5; s += 1.5) {
       const t = Math.min(s, e.len);
       const x = ax + e.dx * t;
       const z = az + e.dz * t;
       const b = blockAt(x, z);
       if (!walkable(x - 0.4, x + 0.4, z - 0.4, z + 0.4) || !b || b.rail) return false; // (not on the rail medians)
+      if (!levelEnoughToStand(x,z)) return false;
     }
-    Object.assign(track, { ax, az, ux: e.dx, uz: e.dz, len: e.len, node: null, side: 0, line: 0 });
     return true;
+  }
+  function crosswalkValid() {
+    const { ax, az, ux, uz, len } = track;
+    if (!walkable2D(ax, az, ax + ux * len, az + uz * len)) return false;
+    if (!onSidewalk(ax, az) || !onSidewalk(ax + ux * len, az + uz * len)) return false;
+    if (!levelEnoughToStand(ax,az) || !levelEnoughToStand(ax+ux*len,az+uz*len)) return false;
+    return true;
+  }
+  function trackValid() {
+    const kind = pending, e = pendingEdge;
+    pending = 0; pendingEdge = null;
+    return kind === 1 ? sidewalkValid(e) : kind === 2 ? crosswalkValid() : true;
   }
 
   // Over one of the crosswalks of junction n (signal or stop sign): across the road of one of its arms, in the
@@ -1445,6 +1557,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     if (back < 1) return false;
     const cx = n.x + arm.ux * back;
     const cz = n.z + arm.uz * back;
+    // every point of the track lies within road.half + 10.25 m of (cx, cz): none can be in spawnPed's ring if this is out
+    const reach = Math.hypot(cx - focusX, cz - focusZ), R = road.half + 10.25;
+    if (reach + R < spawnRMin || reach - R > spawnRMax) return false;
     const ux = road.clx;
     const uz = road.clz;
     // the curbs either side: the first curb island out from the road's centre (the roadway may widen towards the
@@ -1459,9 +1574,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     const len = rA + rB + 4;
     const ax = cx - ux * (rA + 2);
     const az = cz - uz * (rA + 2);
-    if (!walkable2D(ax, az, ax + ux * len, az + uz * len)) return false;
-    if (!onSidewalk(ax, az) || !onSidewalk(ax + ux * len, az + uz * len)) return false;
     Object.assign(track, { ax, az, ux, uz, len, node: n, side: arm.side, line: back });
+    pending = 2; pendingEdge = null;
     return true;
   }
 
@@ -1481,12 +1595,24 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
   }
 
   // Put p on a random sidewalk or crosswalk rMin..rMax metres from the focus, out of view if `hidden`
+  const plaza=window.NYC.SFEmbarcadero?.plazaFrame();
+  function plazaTrack() {
+    if(!plaza || Math.abs(focusX-697)>140 || Math.abs(focusZ+730)>140 || Math.random()>.14)return false;
+    // The passage inside the palms stays clear of the two F-line tracks,
+    // the edge of the platform and the columns on the Market sightline.
+    const [ax,,az]=plaza.at(62,0,14);
+    Object.assign(track,{ax,az,ux:plaza.dx,uz:plaza.dz,len:53,node:null,side:0,line:0});
+    pending = 0; pendingEdge = null;
+    return true;
+  }
+  let spawnRMin = 0, spawnRMax = Infinity; // the ring of the spawnPed call in progress (crosswalkTrack's early test)
   function spawnPed(p, rMin, rMax, hidden) {
+    spawnRMin = rMin; spawnRMax = rMax;
     for (let attempt = 0; attempt < 10; attempt++) {
       const crosswalk = p.crossesStreets && nearSignals.length > 0;
       const ok = crosswalk
         ? crosswalkTrack(nearSignals[Math.floor(Math.random() * nearSignals.length)])
-        : nearEdges.length > 0 && sidewalkTrack(nearEdges[Math.floor(Math.random() * nearEdges.length)]);
+        : (p.plazaWalker && plazaTrack()) || (nearEdges.length > 0 && sidewalkTrack(nearEdges[Math.floor(Math.random() * nearEdges.length)]));
       if (!ok) continue;
       const t = crosswalk ? (Math.random() < 0.5 ? Math.random() * KERB : track.len - Math.random() * KERB) : Math.random() * track.len;
       const x = track.ax + track.ux * t;
@@ -1495,6 +1621,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
       if (d < rMin || d > rMax || (hidden && visible(x, z, 2))) continue;
       if (spawnExcluded(x, z, 1)) continue;
       if (crosswalk && track.node.curb.some((q) => Math.hypot(q.x - x, q.z - z) < QUEUE_GAP)) continue;
+      if (!trackValid()) continue;
       pedestrianSocial.reset(p, clock);
       Object.assign(p, track);
       p.t = t;
@@ -1618,17 +1745,20 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     const sinY = Math.sin(rotY);
     const cosY = Math.cos(rotY);
     const scale = radius / baseRadius;
-    const lift = halfTrack * Math.sin(v.gradeRoll); // the left (-x) wheels sit this much lower than the axle's middle
+    // the -x wheels sit this much lower than the axle's middle, the +x higher (an outer car settled on four contacts
+    // gives each axle its own: v.liftF, v.liftR)
+    const lift = halfTrack * Math.sin(v.gradeRoll), liftF = v.outer ? v.liftF : lift, liftR = v.outer ? v.liftR : lift;
     dummy.scale.set(scale, scale, scale);
     for (let w = 0; w < 2; w++) {
       const wz = w === 0 ? halfBase : -halfBase;
       const y = (w === 0 ? v.yFront : v.yRear) + radius;
       dummy.rotation.set(v.wheelSpin + w * 0.55, rotY + (w === 0 ? v.steer : 0), roll, 'YXZ');
-      dummy.position.set(v.x - halfTrack * cosY + wz * sinY, y - lift, v.z + halfTrack * sinY + wz * cosY);
+      const l = w === 0 ? liftF : liftR;
+      dummy.position.set(v.x - halfTrack * cosY + wz * sinY, y - l, v.z + halfTrack * sinY + wz * cosY);
       dummy.updateMatrix();
       leftInst.setMatrixAt(i * 2 + w, dummy.matrix);
 
-      dummy.position.set(v.x + halfTrack * cosY + wz * sinY, y + lift, v.z - halfTrack * sinY + wz * cosY);
+      dummy.position.set(v.x + halfTrack * cosY + wz * sinY, y + l, v.z - halfTrack * sinY + wz * cosY);
       dummy.updateMatrix();
       rightInst.setMatrixAt(i * 2 + w, dummy.matrix);
     }
@@ -1654,7 +1784,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     if (hasView && !visible(c.x, c.z, 18)) return;
 
     const near = Math.hypot(c.x - focusX, c.z - focusZ) < CAR_PROXY_DISTANCE;
-    const bodyInst = near ? bodies[c.bodyType].near : bodies[c.bodyType].far;
+    // (an outer car may name another type's distant body, c.farBody: one distant mesh for the whole outer fleet)
+    const bodyInst = near ? bodies[c.bodyType].near : bodies[c.farBody || c.bodyType].far;
     const slot = bodyInst.count++;
 
     dummy.position.set(c.x, c.y, c.z);
@@ -1662,6 +1793,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     bodyInst.setMatrixAt(slot, dummy.matrix);
+    bodyPose.copy(dummy.matrix);
     if (c.isNYPD) nypdBarInst.setMatrixAt(nypdDrawn++, dummy.matrix);
 
     const attrs = bodyInst.geometry.attributes;
@@ -1695,6 +1827,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     dummy.scale.set(2.22, 1.0, 5.05);
     dummy.updateMatrix();
     carShadowInst.setMatrixAt(visIdx, dummy.matrix);
+    carCasterInst.setMatrixAt(visIdx, casterMatrix.multiplyMatrices(bodyPose, casterFit[c.bodyType]));
 
     const dxCam = c.x - camX;
     const dzCam = c.z - camZ;
@@ -1868,6 +2001,18 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     pedCrowd.add(p.rig, Math.hypot(p.x - focusX, p.z - focusZ));
   }
 
+  // Outer walkers (js/sf-outer-traffic.js) into the same crowd: their own ground (the outer sidewalks), downtown's rig
+  function renderOuterWalkers(dt) {
+    const walkers = outerSim.walkers, ground = outerSim.walkerGround;
+    for (let i = 0; i < walkers.length; i++) {
+      const p = walkers[i];
+      if (!p.active || !p.rig) continue;
+      const draw = !hasView || visible(p.x, p.z, 7);
+      p.rig.update(dt, p.x, p.z, p.heading, ground, p, 0, draw);
+      if (draw) pedCrowd.add(p.rig, Math.hypot(p.x - focusX, p.z - focusZ));
+    }
+  }
+
   function updateSparks(dt) {
     let count = 0;
     for (let s = 0; s < MAX_SPARKS; s++) {
@@ -1958,6 +2103,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
       if (v.bus) renderBus(v);
       else renderCar(v);
     }
+    // The outer bubble moves its own cars; they are drawn into the same instanced meshes after downtown's
+    if (outerSim) {
+      outerSim.update(dt, clock, focusX, focusZ, player, visible, hasView ? camFwdX : 0, hasView ? camFwdZ : 0, hasView ? camY : NaN);
+      if (!headless) {
+        const outer = outerSim.vehicles;
+        for (let i = 0; i < outer.length; i++) if (outer[i].active) renderCar(outer[i]);
+      }
+    }
     if (!headless) syncVehicleMeshes();
 
     // 2. Pedestrians
@@ -1989,6 +2142,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     // Snapshot only after all knock-on/path/walker updates, never from visible instance slots.
     rebuildBodies();
     if (headless) return;
+    if (outerSim) renderOuterWalkers(dt);
     pedCrowd.end();
 
     // 3. Ordinary traffic collision sparks; the EUC owns its own effects.
@@ -2034,6 +2188,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     syncInst(carWheelRightInst, wheelCars * 2);
     syncInst(nypdBarInst, nypdDrawn);
     syncInst(carShadowInst, visibleCars);
+    syncInst(carCasterInst, visibleCars);
     syncInst(busBodyInst, visibleBuses);
     syncInst(busHeaderInst, visibleBuses);
     syncInst(busWheelLeftInst, visibleBuses * 2);
@@ -2055,6 +2210,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
       const v = vehicles[i];
       if (v.edge && !v.disabled) bodyIndex.add(snapshotVehicle(v));
     }
+    if (outerSim) outerSim.addBodies(bodyIndex);
     for (let i = 0; i < peds.length; i++) {
       const p = peds[i];
       if (!p.placed) continue;
@@ -2080,6 +2236,28 @@ function createTrafficSystem(scene, sidewalks, obstacles, opts = {}) {
     buses,
     peds,
     network,
+    // The outer bubble (js/sf-outer-traffic.js): its cars use these crash profiles and the meshes sized by opts.outer
+    vehicleProfiles,
+    outerCapacity: outerCap,
+    // (QA: the street-car shadow parts, to compare the stand-in with the bodies casting in one frozen frame)
+    shadowParts: { bodies: bodyMeshes, wheels: [carWheelLeftInst, carWheelRightInst], bar: nypdBarInst, caster: carCasterInst },
+    attachOuter(sim) {
+      if (!outerCap) throw new Error('traffic was built without outer capacity');
+      outerSim = sim;
+    },
+    makeOuterRig(i) {
+      const k = 10000 + i, female = hash(k, 1) < 0.48, hairRoll = hash(k, 2);
+      return new PersonRig({
+        seed: k * 1.6180339 + 0.13, female, scale: (female ? 0.91 : 0.97) + hash(k, 4) * 0.1, girth: 0.9 + hash(k, 5) * 0.24,
+        hair: female ? (hairRoll < 0.68 ? 1 : 0.3 + hairRoll * 0.25) : hairRoll < 0.08 ? 1 : hairRoll * 0.35,
+        armSwing: 0.75 + hash(k, 6) * 0.5, stride: 0.94 + hash(k, 7) * 0.12
+      });
+    },
+    outerRigGirth: (i) => 0.9 + hash(10000 + i, 5) * 0.24,
+    writeOuterBody(body, v) {
+      return writeSfVehicleBody(body, vehicleProfiles[v.bodyType], v.x, v.y, v.z, v.yaw + v.yawOffset,
+        v.pitch - v.gradePitch, v.roll + v.gradeRoll, v.velocityX, v.velocityZ);
+    },
     setDensity(fraction) {
       const count = Math.round(vehicles.length * Math.max(0, Math.min(1, fraction)));
       vehicles.forEach((v,i) => { v.disabled = i >= count; if(v.disabled) { v.edge=null; v.conn=null; v.commit=null; } });
@@ -2107,7 +2285,7 @@ const HWY_FAR_CULL = 1600;
 const HWY_RAMP = 32; // the dip at the lane ends: 2.4 m down over this many metres
 const HWY_BOX_RUN = 16; // lane segments per player-query bounding box
 
-function createHighwayTraffic(scene, lanes) {
+function createHighwayTraffic(scene, lanes, sunShadow) {
   const group = new THREE.Group();
   group.name = 'HighwayTraffic';
   scene.add(group);
@@ -2177,6 +2355,9 @@ function createHighwayTraffic(scene, lanes) {
       return mesh;
     });
   }
+
+  const passes = sunShadow && lanes.some(lane => lane.goldenGate)
+    ? createHighwayPasses(scene, group, meshes, sunShadow, flagRange) : null;
 
   // Night lamp flares: a soft glow on every head- and tail-lamp, at least a couple of pixels wide, so the highways read
   // as streams of white and red lights from across the river once the lamp geometry shrinks below a pixel.
@@ -2301,13 +2482,45 @@ function createHighwayTraffic(scene, lanes) {
     if (dYaw > Math.PI) dYaw -= Math.PI * 2;
     else if (dYaw < -Math.PI) dYaw += Math.PI * 2;
     c.yaw = lane.yaw[i] + dYaw * t; c.pitch = -Math.atan(slope);
+    if(lane.passStation!=null){
+      // Move into the spare same-direction lane on the straight span. Both
+      // through lanes shift together so coaches retain their mutual clearance.
+      const delta=c.u-lane.passStation,range=48;
+      const u=Math.max(0,Math.min(1,(range-Math.abs(delta))/(range-10)));
+      const offset=3.17*u*u*(3-2*u);
+      c.x-=Math.cos(c.yaw)*offset;c.z+=Math.sin(c.yaw)*offset;
+      if(u>0&&u<1)c.yaw+=Math.atan(3.17*6*u*(1-u)*Math.sign(delta)/(range-10));
+    }
     c.velocityX = (b.x - a.x) / segLen * c.v; c.velocityZ = (b.z - a.z) / segLen * c.v;
-    return writeSfVehicleBody(c.dynamicBody, profiles[c.kind], c.x, c.y, c.z, c.yaw, c.pitch, 0, c.velocityX, c.velocityZ);
+    return c;
   }
-  function rebuildBodies() {
+  const writeBody = c => writeSfVehicleBody(c.dynamicBody, profiles[c.kind], c.x, c.y, c.z, c.yaw, c.pitch, 0, c.velocityX, c.velocityZ);
+  // Bodies are only ever asked for round the rider (the controller's dynamic world). Since the Golden Gate lanes
+  // there are ~940 cars; writing and indexing all of them every frame cost ~1.2 ms of CPU. With the rider's committed
+  // position known, only cars within BODY_KEEP of it get a body; a query whose cells could reach beyond that window
+  // (a teleport, a far probe) first rebuilds the index with every car, so every answer is the one the full index
+  // gives, in the same order (bucket order is add order; a kept bucket holds every car that overlaps it).
+  const BODY_KEEP = 250;
+  let bodyCx = 0, bodyCz = 0, bodiesPartial = false;
+  function rebuildBodies(centre = null) {
+    bodiesPartial = !!centre;
+    if (centre) { bodyCx = centre.x; bodyCz = centre.z; }
     bodyIndex.begin();
-    for (let i = 0; i < cars.length; i++) bodyIndex.add(locateCar(cars[i]));
+    for (let i = 0; i < cars.length; i++) {
+      const c = locateCar(cars[i]);
+      if (!bodiesPartial || Math.hypot(c.x - bodyCx, c.z - bodyCz) <= BODY_KEEP) bodyIndex.add(writeBody(c));
+    }
     bodyIndex.commit();
+  }
+  function bodiesNear(x, z, radius, out) {
+    // A touched cell lies within d + √2·(r + 16 m) of the window centre; a car overlapping it within ~10.4 m more
+    if (bodiesPartial && !(Math.hypot(x - bodyCx, z - bodyCz) + 1.42 * radius + 40 <= BODY_KEEP)) {
+      bodiesPartial = false;
+      bodyIndex.begin();
+      for (let i = 0; i < cars.length; i++) bodyIndex.add(writeBody(cars[i]));
+      bodyIndex.commit();
+    }
+    bodyIndex.dynamicBodiesNear(x, z, radius, out);
   }
   function update(dt, camera, entity, mode) {
     // 1. Car following (IDM) in every lane, the player counting as a leader
@@ -2315,7 +2528,7 @@ function createHighwayTraffic(scene, lanes) {
     for (const lane of lanes) {
       const list = lane.cars;
       const n = list.length;
-      const pIn = pl ? playerInLane(lane, pl) : null;
+      const pIn = pl && lane.passStation==null ? playerInLane(lane, pl) : null;
       for (let k = 0; k < n; k++) {
         const c = list[k];
         let gap = Infinity;
@@ -2324,7 +2537,7 @@ function createHighwayTraffic(scene, lanes) {
           const lead = list[(k + 1) % n];
           gap = lead.u - c.u;
           if (gap < 0) gap += lane.len;
-          gap -= HWY_CAR_LEN;
+          gap -= lane.goldenGate ? ((c.coach?11.55:HWY_CAR_LEN)+(lead.coach?11.55:HWY_CAR_LEN))/2 : HWY_CAR_LEN;
           dv = c.v - lead.v;
         }
         const playerGap = pIn ? pIn.u - c.u - (BODY_SPECS[c.kind].zFront + pIn.halfL) : Infinity;
@@ -2335,16 +2548,20 @@ function createHighwayTraffic(scene, lanes) {
         const sStar = D.s0 + Math.max(0, c.v * D.T + (c.v * dv) / brakeTerm);
         c.acc = Math.max(-9, D.a * (1 - (c.v / lane.speed) ** 4 - (sStar / Math.max(gap, 0.1)) ** 2));
       }
+      let wrapped=false;
       for (const c of list) {
         c.v = Math.max(0, c.v + c.acc * dt);
+        if(lane.goldenGate&&c.serviceLimit!==undefined)c.v=Math.min(c.v,c.serviceLimit);
         c.u += c.v * dt;
         if (c.u >= lane.len) {
           c.u -= lane.len;
           c.seg = 0;
+          wrapped=true;
         }
       }
+      if(wrapped&&lane.goldenGate)list.sort((a,b)=>a.u-b.u);
     }
-    rebuildBodies();
+    rebuildBodies(pl);
 
     // 2. Instances: LOD by distance, far cars well behind the camera skipped; lamp flares at dusk & night
     if (!camera) return;
@@ -2370,6 +2587,8 @@ function createHighwayTraffic(scene, lanes) {
       m4.compose(pos.set(x, y, z), q, ONE);
       const mesh = meshes[c.kind][lod];
       const slot = mesh.count++;
+      // The 3D distance gate above is inside the coach shell's 1,600 m horizontal range.
+      if (passes) passes.sources.get(mesh).coaches[slot] = c.coach ? 1 : 0;
       m4.toArray(mesh.instanceMatrix.array, slot * 16);
       // Paint & brake lights change only when a slot changes hands or a car brakes: flagged for upload just then
       const attrs = mesh.geometry.attributes;
@@ -2478,11 +2697,99 @@ function createHighwayTraffic(scene, lanes) {
       spot.intensity = 0;
       spot.position.set(0, -1000, 0);
     }
+    passes?.snapshot();
   }
 
   rebuildBodies();
-  return { group, update, cars, lanes, dynamicBodiesNear: bodyIndex.dynamicBodiesNear,
+  return { group, update, cars, lanes, dynamicBodiesNear: bodiesNear,
     bodyVersion: bodyIndex.bodyVersion, bodyQueryStats: bodyIndex.stats };
+}
+
+// Sun draws may already be encoded when the eye is submitted; each cascade
+// owns a matrix buffer rather than overwriting a prefix shared by both.
+function createHighwayPasses(scene, group, meshes, shadow, flagRange) {
+  const sources = new Map(), depth = new THREE.MeshBasicMaterial();
+  const cameras = [shadow.getCamera(0), shadow.getCamera(1)];
+  for (const levels of Object.values(meshes)) for (const mesh of levels) {
+    const geo = mesh.geometry, n = mesh.instanceMatrix.count;
+    geo.computeBoundingSphere(); geo.computeBoundingBox();
+    const pass = {count:0, matrices:new Float32Array(n*16), paint:new Float32Array(n*3),
+      state:new Float32Array(n*4), coaches:new Uint8Array(n), casters:[]};
+    if (mesh.castShadow) {
+      const g = new THREE.BufferGeometry();
+      g.setIndex(geo.index); g.setAttribute('position', geo.attributes.position);
+      for (let i=0; i<2; i++) {
+        const caster = new THREE.InstancedMesh(g,depth,n);
+        caster.name = 'Highway vehicle shadow'; caster.castShadow = true; caster.frustumCulled = false;
+        caster.layers.set(window.NYC.SHADOW_PROXY_LAYER); group.add(caster); pass.casters.push(caster);
+      }
+      mesh.castShadow = false;
+    }
+    sources.set(mesh,pass);
+  }
+  const volume=new THREE.Frustum(), clip=new THREE.Matrix4(), pose=new THREE.Matrix4(), bound=new THREE.Sphere();
+  const localEye=new THREE.Vector3(), inverse=new THREE.Matrix4();
+  const previous=scene.onBeforeRender;
+  scene.onBeforeRender=function(renderer,world,camera,target) {
+    previous.call(this,renderer,world,camera,target);
+    if(renderer._precompilationState!=null)return;
+    const cascade=cameras.indexOf(camera);
+    if(cascade<0 && (!camera.isPerspectiveCamera || camera.isArrayCamera))return;
+    clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+    volume.setFromProjectionMatrix(clip,camera.coordinateSystem,camera.reversedDepth);
+    for(const [mesh,pass] of sources){
+      const output=cascade<0?mesh:pass.casters[cascade];
+      if(!output)continue;
+      if(cascade>=0)for(let j=0;j<2;j++)pass.casters[j].visible=(j===cascade);
+      let n=0;
+      for(let i=0;i<pass.count;i++){
+        pose.fromArray(pass.matrices,i*16);
+        bound.copy(mesh.geometry.boundingSphere).applyMatrix4(pose);bound.radius+=1;
+        if(!volume.intersectsSphere(bound))continue;
+        if(cascade<0 && pass.coaches[i]){
+          localEye.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inverse.copy(pose).invert());
+          if(coveredByCoachRoof(localEye,mesh.geometry.boundingBox))continue;
+        }
+        for(let j=0;j<16;j++)output.instanceMatrix.array[n*16+j]=pass.matrices[i*16+j];
+        if(cascade<0){
+          const {paintColor,carState}=mesh.geometry.attributes;
+          for(let j=0;j<3;j++)paintColor.array[n*3+j]=pass.paint[i*3+j];
+          for(let j=0;j<4;j++)carState.array[n*4+j]=pass.state[i*4+j];
+        }
+        n++;
+      }
+      output.count=n;output.visible=n>0;
+      if(!n)continue;
+      flagRange(output.instanceMatrix,n);
+      if(cascade<0){
+        flagRange(mesh.geometry.attributes.paintColor,n);
+        flagRange(mesh.geometry.attributes.carState,n);
+      }
+    }
+  };
+  return {sources,snapshot(){
+    for(const [mesh,pass] of sources){
+      const n=mesh.count;pass.count=n;
+      pass.matrices.set(mesh.instanceMatrix.array.subarray(0,n*16));
+      pass.paint.set(mesh.geometry.attributes.paintColor.array.subarray(0,n*3));
+      pass.state.set(mesh.geometry.attributes.carState.array.subarray(0,n*4));
+    }
+  }};
+}
+
+// The lower body is raised: a wheel-height or underside view must retain the
+// original car. Only omit it when every projected bound corner is behind the
+// rectangle strictly inside the opaque roof in coach-local coordinates.
+function coveredByCoachRoof(eye,box) {
+  const roof=2.78;
+  if(eye.y<=roof || box.max.y>=roof)return false;
+  for(let corner=0;corner<2;corner++){
+    const height=corner===0?box.min.y:box.max.y;
+    const scale=(eye.y-roof)/(eye.y-height);
+    if(eye.x+scale*(box.min.x-eye.x)<-1.24 || eye.x+scale*(box.max.x-eye.x)>1.24 ||
+       eye.z+scale*(box.min.z-eye.z)<-5.70 || eye.z+scale*(box.max.z-eye.z)>5.70)return false;
+  }
+  return true;
 }
 
 Object.assign(window.NYC, { createTrafficSystem, createHighwayTraffic });

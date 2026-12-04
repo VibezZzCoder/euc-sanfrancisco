@@ -29,7 +29,7 @@ function stub() {
   });
 }
 
-function loadTraffic({ seed, actors, trafficSource, dynamicSource, headless = true } = {}) {
+function loadTraffic({ seed, actors, trafficSource, dynamicSource, prepareNetwork, headless = true } = {}) {
   const randomMath = Object.create(Math);
   if (seed !== undefined) randomMath.random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   const NYC = {};
@@ -64,7 +64,9 @@ function loadTraffic({ seed, actors, trafficSource, dynamicSource, headless = tr
   }
   vm.runInContext(trafficSource || readFileSync(join(root, 'js/traffic.js'), 'utf8'), context);
   const sidewalks = NYC.BLOCKS.map((b) => ({ minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ, block: b }));
-  const system = NYC.createTrafficSystem(actors ? new actors.THREE.Scene() : stub(), sidewalks, [], { headless });
+  const network = prepareNetwork ? NYC.buildRoadNetwork(sidewalks, []) : undefined;
+  if (network) prepareNetwork(network);
+  const system = NYC.createTrafficSystem(actors ? new actors.THREE.Scene() : stub(), sidewalks, [], { headless, network });
   return { NYC, system, context };
 }
 

@@ -17,3 +17,7 @@
 ## Model (P5)
 In the OSM outline's frame (75 x 35 m): white-framed glass wings as vaults, the octagonal pavilion with its dome to 18 m (Wikipedia), end pavilions. **Estimates:** pavilion size (16 m), vault radius (4.5 m), frame spacing.
 > Retained upstream model/source notes; see [provenance scope](INDEX.md).
+
+## Garden and glasshouse revision
+
+The 73–75 m greenhouse and approximately 18 m lantern use the mapped position and axis above. The laminated glass appearance, white arched ribs, banded central clerestory and cupola, south porch, iron-toned doors, palms, broad terrace stair and paired paths with a central planted panel follow the south-lawn photograph (local reference 132). Dimensions of individual bays, step runs, flower beds, rail-free margins and palms are estimates. The existing 8 m DEM establishes the approach and the bottom of the stair; each tread registers its own box. Flower heads and palm leaflets are decoration; palm trunks, landing and steps are solid. The old regional box at ordinal 86278 lies inside the landing and is omitted from both the regional drawing and the obstacle list, without renumbering later buildings.

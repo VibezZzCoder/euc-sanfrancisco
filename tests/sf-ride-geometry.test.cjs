@@ -111,8 +111,8 @@ test('ground builder registers actual pier slab and Drape lawn/kerb elevations, 
     BLOCKS: [block], WATERFRONT_PIERS: [pier], GEO: { box: { name: 'fixture' } }, CURB_H: .15,
     Terrain: { groundAt: ground, waterLevel: 0, normalAt: (_x, _z, o) => Object.assign(o, { x: 0, y: 1, z: 0 }) },
     buildTerrainMesh: () => new T.Group(),
-    ...Object.fromEntries(['createWaterMaterial', 'createSidewalkMaterial', 'createCurbMaterial', 'createParkLawnMaterial'].map((n) => [n, () => new T.MeshStandardMaterial()])) });
-  load('drape.js'); load('sf-ground.js');
+    ...Object.fromEntries(['flightConcrete', 'createWaterMaterial', 'createSidewalkMaterial', 'createCurbMaterial', 'createParkLawnMaterial'].map((n) => [n, () => new T.MeshStandardMaterial()])) });
+  load('drape.js'); load('sf-stairs.js'); load('sf-ground.js');
   const city = N.buildSFGround(new T.Scene());
   assert.equal(city.colliders.length, 0); assert.equal(N.ride.prisms.length, 1);
   // Draped facets are packed batches (phone memory, 2026-11-09); check their exact plain records.

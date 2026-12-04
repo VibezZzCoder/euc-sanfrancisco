@@ -8,10 +8,12 @@ export const PUBLIC_FILES = Object.freeze([
 ]);
 export const PUBLIC_DIRECTORIES = Object.freeze(['css', 'js', 'audio', 'fonts', 'vendor', 'provenance']);
 // SFB1 data is delivered only as lossless gzip copies (tools/compress-data.mjs); raw .bin stays repository-only.
-export const DATA_FILES = Object.freeze(['terrain-core.bin.gz', 'buildings-core.bin.gz', 'groundmask-core.bin.gz', 'light-terrain.bin.gz']);
+export const DATA_FILES = Object.freeze(['terrain-core.bin.gz', 'buildings-core.bin.gz', 'groundmask-core.bin.gz', 'street-surfaces.bin.gz', 'light-terrain.bin.gz', 'patches/twin-peaks.bin.gz', 'patches/hills-fit.bin.gz', 'patches/hills-paving.bin.gz', 'patches/presidio-shelf.bin.gz', 'patches/gg-woodland.bin.gz', 'patches/gg-west.bin.gz', 'patches/palace.bin.gz', 'patches/ocean-ground.bin.gz', 'patches/ocean-highway.bin.gz', 'parking-core.bin.gz', 'overhead-full.bin.gz', 'overhead-light.bin.gz', 'patches/golden-gate-south.bin.gz', 'patches/golden-gate-marin.bin.gz', 'patches/golden-gate-flank.bin.gz']);
 export const REQUIRED_FILES = Object.freeze([
   ...PUBLIC_FILES, ...DATA_FILES.map(name => `data/${name}`),
-  'data/region/manifest.json', 'css/style.css', 'css/fonts.css', 'js/boot.js', 'js/main.js',
+  'data/region/manifest.json', 'data/region/streets.bin.gz', 'data/region/streets-alamo.bin.gz',
+  'data/region/streets-sunset.bin.gz', 'data/region/street-paint.bin.gz', 'data/region/street-trees.bin.gz',
+  'js/sf-street-worker.js', 'js/sf-street-sites.js', 'js/sf-region-streets.js', 'css/style.css', 'css/fonts.css', 'js/boot.js', 'js/main.js',
   'js/sf-bootstrap.js', 'js/euc/LICENSE', 'js/euc/MANIFEST.json', 'audio/euc/PROVENANCE.md',
   'vendor/MANIFEST.json', 'vendor/three/LICENSE', 'fonts/OFL-Inter.txt', 'fonts/OFL-Overpass.txt',
   'assets/app-icon-180.png', 'assets/app-icon-192.png', 'assets/app-icon-512.png',

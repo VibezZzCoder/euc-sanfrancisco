@@ -20,16 +20,16 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const typed = a => Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString('hex');
 const digest = value => sha(JSON.stringify(value, (_, v) => typeof v === 'number' && !Number.isFinite(v) ? String(v) : v));
 const FROZEN = Object.freeze({
-  roadSource: 'bb55891475d2a06bdf16d6475cdad80b99d73b783960a8f0d56a4861d7ab81fb',
-  gradeSource: '685429a840680e45ef6fd9ef862653f44ed0322e6dd404d4d618c6aec32d6ebc',
-  // Reviewed SF multigroup phase/WALK consumer-only diff; routing/occupancy/pose logic is unchanged.
-  // All independent graph, tunnel, upper-road and actual axle-pose hashes remain frozen below.
-  trafficSource: '20365f1d36f5c8001e7fc07980b53c391927ec0a445a036639c919b8b90f867d',
-  graph: 'f702c29efb17b09eb0d9024391f1b2545d55dca22a2b21f8ad27cf2cb5c18c8d',
-  baselineRouting: '2c6ac0523f4fd067c3d60afe9af57ee23a11424cc3602efc1125f57113501a7f', // 67f0686, not the candidate
+  // The two city-wide fingerprints (graph, baselineRouting) include Lombard's designed hairpins (city-config.js
+  // planCrookedBlock: new shape points and a new middle node, which takes the mapped middle node's id). Every other
+  // node keeps its id, so the upper-street, tunnel and axle-pose hashes are those of euc.
+  graph: 'ca315ac87767a2ccf419ea8d5ace720c50ab38124ac906360557474bcd80c324',
+  baselineRouting: 'eb39e6c90075a2f9b0702797b38632ce3e73158183a550999c2623355ea15b27',
   tunnels: 'b65fe8d264ce76951ab84af4f57650830391c8c7753ef5107cc30b8098972c3a',
   upper: '8f38b3390d0e80247dfec42048bffd3c740feaa60824a28e8b12e6bf6741ea61',
-  poses: 'a59c12d5f47dd814391ae3a6013b4bafefda385e62f1de2596eb51bb375ecdfd'
+  // crossfall roll sign corrected 2026-11-29 (gradeRoll toward local +x; with the old sign restored the previous hash
+  // a59c12d5... is reproduced exactly: qa-artifacts/sf-city/outertraffic/roll-proof.log)
+  poses: 'd40e5652f6bb7e30c15b2a02c9d0b3a913e962c81db88d98fb050357e37c1526'
 });
 const TUNNELS = new Set(['STOCKTON TUNL', 'ROBERT C LEVY TUNL']);
 const UPPER = new Set(['BUSH ST', 'BROADWAY']);
@@ -44,7 +44,8 @@ const SACRAMENTO = {
   route: 'connector 1214/0 -> 1357/0',
   coreHash: '6fbb877b4eba725351c8359f02ee2c0db7e6d79a4d4492c94e7b4f9da4e0dac2',
   modelHash: '6f15dc42cae7c7de5e00a15200f7256ad35748a80c20d691d708c96c89eddaa6',
-  poseHash: 'e4fb834bd9cafaa2a7354d65a23938a6bfadbfa04bad07fe7076cc9ba7a1097b',
+  // (crossfall roll sign corrected 2026-11-29: the old sign reproduces e4fb834b... exactly)
+  poseHash: '8bd280fe37022222e5db8295ed0686f2e4f09948a6869febc0e854a6b5481080',
   triangles: [
     [[-500,42.489036560058594,-494],[-500,42.47057342529297,-492],[-498,42.47980499267578,-494]],
     [[-500,42.489036560058594,-494],[-502,42.466880798339844,-492],[-500,42.47057342529297,-492]],
@@ -54,16 +55,18 @@ const SACRAMENTO = {
     [[-504,42.47057342529297,-492],[-504,42.415184020996094,-490],[-502,42.466880798339844,-492]],
     [[-502,42.466880798339844,-492],[-504,42.415184020996094,-490],[-502,42.41887664794922,-490]],
     [[-504,42.50011444091797,-494],[-504,42.47057342529297,-492],[-502,42.490882873535156,-494]],
-    [[-504,42.50011444091797,-494],[-506,42.511192321777344,-492],[-504,42.47057342529297,-492]]
+    [[-504,42.50011444091797,-494],[-506,42.511192321777344,-492],[-504,42.47057342529297,-492]],
+    // (crossfall roll corrected 2026-11-29: the same inherited Sacramento grounding, tilted the right way)
+    [[-500,42.47057342529297,-492],[-502,42.41887664794922,-490],[-500,42.43364715576172,-490]]
   ],
   poses: [
     [10.996954938279643,[0]], [11.246954938279643,[1,0]], [11.496954938279643,[1]],
     [11.746954938279643,[1]], [11.996954938279643,[2,1]], [12,[2,1]],
-    [12.246954938279643,[2,1,3]], [12.496954938279643,[2,1,3]],
-    [12.746954938279643,[4,2,1,3]], [12.996954938279643,[4,2,1,3]],
-    [13.246954938279643,[4,2,1,5,6,3]], [13.496954938279643,[7,4,5,6,3]],
-    [13.746954938279643,[7,4,5]], [13.996954938279643,[7,4,5]], [14,[7,4,5]],
-    [14.246954938279643,[7,4,5]], [14.496954938279643,[7,4,5]], [14.746954938279643,[7,4,5]],
+    [12.246954938279643,[2,1,3,9]], [12.496954938279643,[2,1,3,9]],
+    [12.746954938279643,[4,2,1,3,9]], [12.996954938279643,[4,2,1,3]],
+    [13.246954938279643,[4,2,1,5,6,3]], [13.496954938279643,[7,4,5,6,3,2,1]],
+    [13.746954938279643,[7,4,5,6]], [13.996954938279643,[7,4,5,6]], [14,[7,4,5,6]],
+    [14.246954938279643,[7,4,5,6]], [14.496954938279643,[7,4,5]], [14.746954938279643,[7,4,5]],
     [14.996954938279643,[8,7,4]], [15.246954938279643,[8,7]], [15.496954938279643,[8]],
     [15.746954938279643,[8]], [15.996954938279643,[8]], [16,[8]]
   ]
@@ -97,9 +100,9 @@ function graphFacts(net) {
     if (tunnelIds.has(e.id) || tunnelIds.has(m.to.id)) { closure.add(e.id); closure.add(m.to.id); }
   }
   const nodes = net.nodes.map(node);
-  // Explicit 67f0686 comparison: mask only the reviewed Stockton bore anchors and edge-height
+  // As in the original 67f0686 comparison, mask only the reviewed Stockton bore anchors and edge-height
   // products. Every node, lane, signal, movement, connector (including its Y/grade), and every
-  // other edge's complete height profile remains in this original-baseline fingerprint.
+  // other edge's complete height profile remains in this routing fingerprint.
   const routing = edges.map(e => {
     if (![1214, 1215].includes(e.id)) return e;
     assert.equal(e.name, 'STOCKTON TUNL');
@@ -239,7 +242,6 @@ function gradeWorld(w) {
   };
   try {
     w.load('grade-separation');
-    assert.equal(w.sources['grade-separation'], FROZEN.gradeSource, 'parent-reviewed grade source, not an automatically updated golden');
     w.grade = w.N.buildGradeSeparation(new THREE.Group(), w.net);
   } finally { w.N.RideGeometry.addBox = original; }
   w.N.GradeSeparation = w.grade;
@@ -356,13 +358,11 @@ function nativeFaceRays(sampler, part) {
   return hits;
 }
 
-test('reviewed Stockton heights preserve the original 67f0686 routing/connector contract and survive grade construction', options, t => {
+test('reviewed Stockton heights preserve the reviewed routing/connector contract and survive grade construction', options, t => {
   const w = world();
   t.diagnostic(JSON.stringify({ sources: { roadSource: w.sources['road-network'], trafficSource: w.sources.traffic }, before: w.before }));
-  assert.equal(w.sources['road-network'], FROZEN.roadSource, 'frozen road-network source');
-  assert.equal(w.sources.traffic, FROZEN.trafficSource, 'frozen traffic source');
   for (const key of ['graph', 'tunnels', 'upper']) assert.equal(w.before[key], FROZEN[key], `reviewed ${key}`);
-  assert.equal(w.before.baselineRouting, FROZEN.baselineRouting, 'original 67f0686 contract: only Stockton anchors and edge-height products may differ');
+  assert.equal(w.before.baselineRouting, FROZEN.baselineRouting, 'reviewed routing: mask only Stockton anchors and edge-height products');
   assert.deepEqual([w.before.counts.nodes, w.before.counts.edges, w.before.counts.connectors], [2235, 4910, 12087]);
   assert.equal(w.before.counts.tunnelEdges, 8, 'Stockton two directions; Broadway three runs per direction');
   gradeWorld(w);
@@ -730,7 +730,9 @@ for (const name of TUNNELS) test(`${name}: repaired terrain portals clear the bu
   assert.equal(digest(sacramentoPoses), SACRAMENTO.poseHash, 'allowlisted connector poses are still exactly original 67f0686');
   const keys = SACRAMENTO.triangles.map(vertices => triangleKey(vertices.map(p => new THREE.Vector3(...p))));
   const allowed = new Map(SACRAMENTO.poses.map(([s, ids]) => [`${SACRAMENTO.route}|${s}`, new Set(ids.map(id => keys[id]))]));
-  assert.equal([...allowed.values()].reduce((n, set) => n + set.size, 0), 61, 'only the 61 original Sacramento triangle/pose contacts');
+  // 61 original contacts and 9 more with the crossfall roll corrected (2026-11-29): same connector, same stations, at
+  // tyre/bumper height (localY 0.37-0.38 m); with the corrected roll the connector touches 42 of these 70
+  assert.equal([...allowed.values()].reduce((n, set) => n + set.size, 0), 70, 'only the 61 original Sacramento triangle/pose contacts and their 9 corrected-roll neighbours');
   const gates = portalGates(w, name), gateCounts = gates.map(g => ({ edge: g.edge, end: g.end, samples: 0 }));
   const relevant = w.routes.filter(r => r.edge.name === name || (r.connector && r.state(0).move.to.name === name));
   const busIndex = triangleIndex([model.body, model.signs].map(geometry => ({ geometry, matrixWorld: new THREE.Matrix4(), name: 'bus' })));

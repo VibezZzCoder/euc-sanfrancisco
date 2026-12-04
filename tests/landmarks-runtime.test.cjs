@@ -14,9 +14,27 @@ const TIER1 = ['transamerica', 'salesforce-tower', 'ferry-building', 'coit-tower
 test('every Tier 1 landmark and both bridges are built', { skip }, () => {
   const { NYC } = buildLandmarksHeadless();
   const slugs = new Set(NYC.landmarkStats.map((s) => s.slug));
+  for (const s of ['cable-car-turntable','hyde-turntable','taylor-turntable']) assert.ok(slugs.has(s), `${s} built`);
   for (const s of TIER1) assert.ok(slugs.has(s), `${s} built`);
   const bridges = new Set(NYC.bridgeStats.map((s) => s.name));
   assert.ok(bridges.has('golden-gate-bridge') && bridges.has('bay-bridge'));
+});
+
+test('every turntable paving collar fits entirely on the road', { skip }, () => {
+  const { NYC } = buildLandmarksHeadless();
+  for (const table of NYC.cableTables) {
+    assert.equal(NYC.blockAt(table.x, table.z), null, table.name);
+    for (const block of NYC.BLOCKS) {
+      if (table.x + table.apron < block.minX || table.x - table.apron > block.maxX ||
+          table.z + table.apron < block.minZ || table.z - table.apron > block.maxZ) continue;
+      for (let i = 0; i < block.poly.length; i++) {
+        const a = block.poly[i], b = block.poly[(i + 1) % block.poly.length];
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const t = Math.max(0, Math.min(1, ((table.x-a.x)*dx + (table.z-a.z)*dz) / (dx*dx + dz*dz || 1)));
+        assert.ok(Math.hypot(table.x-a.x-t*dx, table.z-a.z-t*dz) > table.apron, `${table.name}: kerb ${block.id}`);
+      }
+    }
+  }
 });
 
 test('landmark and bridge colliders are finite OBBs within their landmark\'s heights', { skip }, () => {
@@ -41,6 +59,10 @@ test('landmark and bridge colliders are finite OBBs within their landmark\'s hei
     const near = all.filter((c) => Math.abs((c.minX + c.maxX) / 2 - s.x) < 40 && Math.abs((c.minZ + c.maxZ) / 2 - s.z) < 40);
     assert.ok(near.length, `${name} has colliders`);
     const top = Math.max(...near.map((c) => c.maxY));
+    if (name === 'Sutro Tower') {
+      assert.ok(top > s.base && top < s.base + 15, 'only the closed transmitter yard owns a navigation envelope');
+      continue;
+    }
     assert.ok(Math.abs(top - (s.base + s.topH)) < 1, `${name} top ${top.toFixed(1)} vs ${s.base + s.topH}`);
   }
 });
@@ -99,4 +121,13 @@ test('the Bay Bridge carries the I-80 decks: upper westbound over the lower, hig
   assert.ok(up.y - low.y > 8, 'upper over lower');
   assert.ok(low.y - water > 67, `lower deck ${(low.y - water).toFixed(1)} m over the water (67 m clearance below it)`);
   assert.equal(bridges.bridgeDeckAt(0, 0, true), null);
+});
+
+test('de Young frontage construction and its contact are scoped to just its own builder',()=>{
+  const src=readFileSync(join(__dirname,'../js/landmarks.js'),'utf8');
+  const marker='const a=[-5899.1,1991.3],b=[-5792,1894.3]';
+  assert.equal(src.split(marker).length-1,1);
+  const front=src.slice(src.lastIndexOf("  model('",src.indexOf(marker)),src.indexOf('return {',src.indexOf(marker)));
+  assert.ok(front.startsWith("  model('de Young Museum'"));assert.match(front,/P\.box\(m,a\[0\]\+dx\*t/);
+  assert.match(front,/j<=48/);assert.match(front,/for\(const t of \[\.17,\.32,\.47,\.62,\.78\]\)/);
 });

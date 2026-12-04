@@ -1,7 +1,7 @@
 # SF Spin-off: EUC Thrills — player guide
 
 **Early Access / Work in Progress.** Explore the city and regional destinations, including Golden Gate
-access/crossing, Twin Peaks and Painted Ladies. Visual refinement and broader device testing continue;
+access/crossing, Twin Peaks, Painted Ladies and the Castro. Visual refinement and broader device testing continue;
 physical phones and foldables are not fully verified. See the README's known rough spots.
 
 ## Start and ride
@@ -70,6 +70,7 @@ In the rider picker, use left stick/D-pad to browse, right stick to scroll profi
 to cancel. In the map, left stick moves the cursor, right stick pans, triggers zoom, A activates the checked action,
 X centers on the rider, Y fits the city and D-pad navigates controls/results. Let the pad return to neutral after
 connection, focus changes and dialog transitions.
+With a controller, use the map to travel; the toolbar's **Teleport** list doesn't support controller navigation.
 
 ## Skatepark riding
 
@@ -109,6 +110,17 @@ level. The marker disappears when the chase ends; it is not a waypoint or an arr
   and continue onto the land at each end; allow room to steer and expect steep local terrain near the approaches.
 - Map pins identify places; they do not guarantee a safe standing position. An arrival must pass support, clearance,
   occupancy and ride-away checks. Refusal should leave your rider, camera, waypoint and saved checkpoint unchanged.
+- **Arrival cover.** A jump to an outer place such as the Painted Ladies or Zion can show a dark cover with the place's
+  name while nearby parked cars are prepared. Preparation gets up to 1.5 s before the cover fades; toolbar tests
+  measured about 0.5–0.9 s. The HUD stays visible and the game clock pauses. Downtown and the Light world skip the
+  cover. Chase Center, the Salesforce Transit Center and Coit Tower arrivals open with the landmark in frame.
+- **The Castro** (Full world only): the Castro Theatre with its marquee and lit blade sign, rainbow crossings at Castro
+  and 18th, rainbow banners on the lamp poles and Harvey Milk Plaza. Use **Teleport → The Castro** or search the map
+  for **Castro**, **Castro Theatre** or **Harvey Milk Plaza**. It is not built on the Light world (phones) or with
+  `?region=0`.
+- **Blue Hour and Night** use a night look: darker building masses so lit windows carry the picture, a deeper dusk sky
+  and reflective wet road patches. On Full, street lamps light the pavement beneath them; Market Street has 256
+  triple-globe standards. The lighting changes leave Midday and Golden Hour alone.
 - Get Up uses checked EUC recovery. A lack of safe space can defer/refuse placement; it should not force you into a wall
   or onto a different stacked floor. Real hill elevations and tunnel/bridge layers matter.
 - Rendering controls offer **100/75/50% 3D scale** and independent **Auto/120/60/30 FPS** targets. Lowering scale reduces

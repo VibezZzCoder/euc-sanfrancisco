@@ -16,5 +16,13 @@
 - OpenStreetMap via Overpass (way 256442760)
 
 ## Model (P5)
-The old mission (OSM 8 m) and the basilica (OSM 14 m): white walls, red tile gables. **Estimates:** roof pitches; the basilica's towers are not modelled (height unknown).
+The original model used both mapped outlines and roof heights, without the basilica towers.
+
+## Current model
+The fronts face Dolores Street along the east edges of the source rings. The adobe chapel has a whitewashed gable, balcony, four columns and three bells. The basilica has a buff nave, paired belfries and a taller central front. The tower heights (about 31 m), relief depths, roof pitches, colours and the placement of individual architectural parts are estimates from photographs, not surveyed dimensions.
+
+Photographic sources (study only; no photo pixels shipped):
+- [Mission Dolores old Chapel](https://commons.wikimedia.org/wiki/File:Mission_Dolores_old_Chapel.JPG) — Marco Zanoli (Sidonius), chapel front and balcony.
+- [Mission Dolores San Francisco California June 1987 - Exterior](https://commons.wikimedia.org/wiki/File:Mission_Dolores_San_Francisco_California_June_1987_-_Exterior.jpg) — Family photos of Infrogmation, tower proportions and central bays.
+- [00 Mission Dolores](https://commons.wikimedia.org/wiki/File:00_Mission_Dolores.jpg) — Al Abut, oblique view of the basilica façade.
 > Retained upstream model/source notes; see [provenance scope](INDEX.md).

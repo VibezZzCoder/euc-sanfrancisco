@@ -19,12 +19,16 @@ const signedArea = (ring) => {
   return a / 2; // < 0: counter-clockwise seen from above (+y; x east, z south, north up)
 };
 
-function densify(ring, step) {
+function densify(ring, step, boundary) {
   const out = [];
   for (let i = 0; i < ring.length; i++) {
     const a = ring[i], b = ring[(i + 1) % ring.length];
     const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / step));
-    for (let k = 0; k < n; k++) out.push({ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n });
+    for (let k = 0; k < n; k++) {
+      const p={ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n };
+      if(boundary && !boundary.has(i))p.seam=true;
+      out.push(p);
+    }
   }
   return out;
 }
@@ -195,6 +199,7 @@ function wall(ring, ground, bottom, top, out) {
   const ccw = signedArea(ring) < 0 ? ring : ring.slice().reverse();
   for (let i = 0; i < ccw.length; i++) {
     const a = ccw[i], b = ccw[(i + 1) % ccw.length];
+    if((ccw===ring?a:b).seam)continue;
     const dx = b.x - a.x, dz = b.z - a.z;
     const len = Math.hypot(dx, dz);
     if (len < 1e-4) continue;

@@ -426,6 +426,12 @@ function buildCityBlocks(scene) {
 
     // Footprints typed `landmark` under a modelled landmark (js/landmarks.js, built first) are left to the model (P5.1)
     const covered = new Set();
+    for (const id of window.NYC.unionSquareBuildings || []) covered.add(id);
+    for (const id of window.NYC.SFEmbarcadero?.deckBuildings || []) covered.add(id);
+    if(window.NYC.SFBallpark) covered.add(5573); // stadium field and bowl, including the cove edge
+    if(window.NYC.SFSouthBeach) covered.add(window.NYC.SFSouthBeach.shedId);
+
+    for (const id of window.NYC.SFPier39?.replaced || []) covered.add(id);
     const typeCol = header.fields.indexOf('type'), landmarkType = header.types.indexOf('landmark');
     if (window.NYC.landmarkCovers && typeCol >= 0) {
       for (let i = 0; i < header.count; i++) {
@@ -434,6 +440,18 @@ function buildCityBlocks(scene) {
         let sx = 0, sz = 0;
         for (let k = 0; k < ringCount; k++) { sx += verts[2 * (ringStart + k)]; sz += verts[2 * (ringStart + k) + 1]; }
         if (window.NYC.landmarkCovers(sx / ringCount, sz / ringCount)) covered.add(i);
+      }
+    }
+
+    // A site that redraws an area as its own design may claim footprints (window.NYC.siteCovers(centroid x, z, index), of
+    // any type; Civic Center: its two playgrounds and the fountain's mapped structures); the claimed indices are listed
+    // in window.NYC.siteCoveredBuildings
+    if (window.NYC.siteCovers) {
+      for (let i = 0; i < header.count; i++) {
+        const ringStart = table[i * F + 3], ringCount = table[i * F + 4];
+        let sx = 0, sz = 0;
+        for (let k = 0; k < ringCount; k++) { sx += verts[2 * (ringStart + k)]; sz += verts[2 * (ringStart + k) + 1]; }
+        if (window.NYC.siteCovers(sx / ringCount, sz / ringCount, i)) { covered.add(i); (window.NYC.siteCoveredBuildings ||= []).push(i); }
       }
     }
 
@@ -519,6 +537,8 @@ function buildCityBlocks(scene) {
     }
 
     const polyGeos = [];
+    const waterfront = window.NYC.SFEmbarcadero;
+    const pierMaterial = waterfront?.material();
     let massCount = 0, jailBuilt = false;
     for (let i = 0; i < header.count; i++) {
       if (covered.has(i)) { massCount += table[i * F + 7]; continue; } // massCount: the masses' index in `all`
@@ -540,6 +560,15 @@ function buildCityBlocks(scene) {
       };
       rand = mulberry32((Math.imul(Math.round(blk.cx * 4), 73856093) ^ Math.imul(Math.round(blk.cz * 4), 19349663) ^ 10019) >>> 0);
       const bottom = base - FOUNDATION;
+      const pierBuilder = waterfront?.buildings.has(i) ? waterfront.shed :
+        window.NYC.SFWharf?.buildings.has(i) ? window.NYC.SFWharf.facade : null;
+      if (pierBuilder) {
+        pierBuilder(group, pierMaterial, i, pts, base, roof, colliders, { minX, maxX, minZ, maxZ });
+        massCount += count;
+        quadtree.insert(blk);
+        allBlocks.push(blk);
+        continue;
+      }
       if (count === 0) {
         // badly covered by rectangles: the outline itself, world-u facades counted from its base
         const shape = new THREE.Shape();
@@ -636,13 +665,13 @@ function buildCityBlocks(scene) {
       if (mat === 1 && topBox && (type === 'rowhouse' || type === 'flats' || type === 'apartment')) {
         window.NYC.sfFrontDetails(details, topBox, {
           i, roof, bays: rec[FI.bays], garage: rec[FI.garage] > 0, storey: storeys[1], windowWidth: facades[1][1].windowWidth,
-          cornerPier: facades[1][1].cornerPier, groundAt: (x, z) => T.groundAt(x, z), roadAt: onRoadway, gable: type !== 'apartment' && hash(i, 13.7) < 0.3, hash: (a) => hash(i, a)
+          cornerPier: facades[1][1].cornerPier, groundAt: (x, z) => T.groundAt(x, z), roadAt: (x, z) => onRoadway(x, z) || !!window.NYC.siteOwns?.(x, z), gable: type !== 'apartment' && hash(i, 13.7) < 0.3, hash: (a) => hash(i, a)
         });
       }
       // warehouses: roll-up doors & loading docks; civic buildings: a colonnade (sf-buildings.js)
       if (topBox && (type === 'warehouse' || type === 'civic')) {
         window.NYC[type === 'warehouse' ? 'sfWarehouseFront' : 'sfCivicFront'](details, topBox, {
-          roof, storey: storeyH || storeys[mat], groundAt: (x, z) => T.groundAt(x, z), roadAt: onRoadway, hash: (a) => hash(i, a)
+          roof, storey: storeyH || storeys[mat], groundAt: (x, z) => T.groundAt(x, z), roadAt: (x, z) => onRoadway(x, z) || !!window.NYC.siteOwns?.(x, z), hash: (a) => hash(i, a)
         });
       }
       // The 425 Seventh Street frontage is a coplanar treatment of its existing

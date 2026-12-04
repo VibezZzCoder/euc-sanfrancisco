@@ -15,7 +15,9 @@ const root = new URL('../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
 const history = gitHistory(root, '32039e3456255f67f9399565c5210c265203ca58');
 const baselineTest = optionalSourceTest(history.skip);
-const baseline = history.read('js/buildings.js');
+// Documented intended edit applied to both sides: stoops stop where a site rebuilt the ground (Lombard's crooked block,
+// city-config.js siteOwns), as they stop at the roadway.
+const baseline = history.read('js/buildings.js')?.replaceAll('roadAt: onRoadway', 'roadAt: (x, z) => onRoadway(x, z) || !!window.NYC.siteOwns?.(x, z)');
 const current = read('js/buildings.js');
 const removedFields = ['waterTowers', 'fireEscapes', 'awnings', 'scaffoldSheds', 'yards'];
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -73,10 +75,10 @@ function build(source, withLandmarkCoverage = false) {
     // Build its real XY coverage predicate here using shipped core data and render
     // stubs; landmark mesh/contact validation is outside this building-only fixture.
     const { stub } = landmarksHelper;
-    const landmarks = { ...NYC, THREE: stub(), TSL: stub(), Addons: stub(), RideGeometry: undefined,
+    const landmarks = { ...NYC, THREE: stub(), TSL: stub(), Addons: stub(), RideGeometry: undefined, createParkLawnMaterial: stub,
       createPreWarBuildingMaterial: () => ({ userData: {} }),
       createCurtainWallMaterial: () => ({ userData: {} }) };
-    vm.runInNewContext(read('js/landmarks.js'), { window: { NYC: landmarks }, document: stub(), console: context.console });
+    vm.runInNewContext(read('js/sf-palace.js')+'\n'+read('js/sf-ferry-building.js')+'\n'+read('js/sf-mission-dolores.js')+'\n'+read('js/landmarks.js'), { window: { NYC: landmarks }, document: stub(), console: context.console });
     landmarks.buildLandmarks(stub());
     assert.equal(typeof landmarks.landmarkCovers, 'function');
     NYC.landmarkCovers = landmarks.landmarkCovers;
@@ -187,13 +189,11 @@ baselineTest('production landmark exclusions keep exact SF buildings, support an
   console.info(`Landmark-covered fixture: ${after.records} records; ${after.snapshots.length} streamed views match`);
 });
 
-baselineTest('active SF mass construction and HVAC shader stay source-exact', () => {
-  const massStart = '  function buildSFMasses() {';
-  const oldMass = baseline.slice(baseline.indexOf(massStart), baseline.indexOf('\n\n  if (sf) buildSFMasses();'));
-  const newMass = current.slice(current.indexOf(massStart), current.indexOf('\n\n  buildSFMasses();'));
-  assert.equal(newMass, oldMass.replace(
-    'cornices: [], waterTowers: [], hvacUnits: [], fireEscapes: [], awnings: [], scaffoldSheds: [], yards: [],',
-    'cornices: [], hvacUnits: [],'));
+baselineTest('HVAC shader stays source-exact apart from the filtered fan rings and louvres', () => {
+  // Until 2026-11-29 this also required buildSFMasses() to equal the baseline text. The city rework changes that
+  // function on purpose (buildings covered by authored waterfront decks and squares, pier sheds drawn by the
+  // Embarcadero module), so only the shader below is still pinned; the masses are covered by the fixture test above
+  // and by tests/embarcadero.test.mjs.
   const hvac = source => source.slice(source.indexOf('  const hvacMat ='), source.indexOf('  group.add(hvacInst);'));
   // The only intended shader change: slop-newyork d720d3a's box-filtered fan rings and louvre slats
   const filtered = hvac(baseline)

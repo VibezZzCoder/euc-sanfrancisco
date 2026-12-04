@@ -89,7 +89,7 @@ function effectsFixture({ initial = 'high', highSize = 3072, map = true } = {}) 
   const sunLight = { shadow, castShadow: true };
   const lightingSystem = { sunLight, activePresetId: 'golden', uNightFactor: TSL.uniform(0), uMarine: TSL.uniform(1),
     createAerialFogNode(world, eye) { return { color: world.sub(eye).abs(), amount: TSL.uniform(.4) }; } };
-  const city = { THREE, TSL, PostFX: { bloom() {
+  const city = { THREE, TSL, cityUniforms: { uStreetSky: TSL.uniform(new THREE.Vector3()) }, PostFX: { bloom() {
     const node = Object.assign(TSL.vec4(0), { strength: TSL.uniform(.24), threshold: TSL.uniform(1.2),
       smoothWidth: TSL.uniform(0), sizes: [], disposed: 0,
       setResolutionScale(value) { this.resolutionScale = value; },
@@ -117,7 +117,9 @@ function effectsFixture({ initial = 'high', highSize = 3072, map = true } = {}) 
     setSize: (...size) => ssrSizes.push(size), dispose() { this.disposed++; order.push('ssr-dispose'); } };
   const env = { THREE: { RenderPipeline }, city, renderer, cameraSystem, lightingSystem, graphicsPreference,
     createGraphicsQuality, scenePass, scenePassColor: TSL.vec4(.5), scenePassDepth: TSL.vec4(.5),
-    ssrPass, reflectionMask, vec4: TSL.vec4, ownedDisposals: [] };
+    ssrPass, reflectionMask, vec4: TSL.vec4, ownedDisposals: [],
+    // the host updates world matrices once per frame before the pipeline submits (main.js, 2026-12-01)
+    scene: { matrixWorldAutoUpdate: true, matrixUpdates: 0, updateMatrixWorld() { this.matrixUpdates++; } } };
   const runtime = evaluate(`${section('  const graphics = createGraphicsQuality({', '  let titleScreen = null')}
     return { graphics, renderPipeline };`, env);
   return { ...runtime, env, store, failure, shadow, order, pipelines, grades, blooms, sizes, ssrSizes, reflected };
@@ -189,10 +191,10 @@ test('Low before lazy shadow-map allocation still restores the original High til
 test('SF time looks reach retained and newly lazy-created graphs, including bloom-free Low', () => {
   const f = effectsFixture();
   const looks = {
-    golden: [1.04, 1.12, 1.08, [1.045, 1, .955], .24, 1.20],
+    golden: [1.04, 1.12, 1.08, [1.045, 1, .955], .13, 1.45],
     midday: [1, 1.10, 1.06, [1.015, 1, .985], .18, 1.35],
-    twilight: [1.06, 1.10, 1.08, [1.025, .995, 1.015], .28, 1.05],
-    midnight: [1.04, 1.08, 1.06, [.985, 1, 1.035], .30, 1]
+    twilight: [1.06, 1.04, 1.08, [1.025, .995, 1.015], .15, 1.30],
+    midnight: [1.04, .80, 1.02, [.985, 1, 1.035], .19, 1.15]
   };
   const check = id => {
     for (const { grade } of f.grades) {
@@ -267,9 +269,10 @@ function hostFixture() {
     audioSystem: { update: noop, setPaused: noop }, eucHud: { update: noop },
     trafficSystem: { update: noop }, highwayTraffic: { update: noop }, transit: { update: noop }, streetDetails: {},
     city: { updateSceneCulling: noop }, scene: { add: () => calls.push('attach') }, sceneMRT: {},
+    region: { streetReady: () => true },
     updateWorldView: noop, savePlayerState: noop, promptDevice: 'keyboard', lightBoundary: null, lightNotice: null,
     scheduleViewportResize: () => calls.push('resize'),
-    parkMapTargets: () => calls.push('park-map'),
+    parkMapTargets: () => calls.push('park-map'), parked: null,
     listen: (element, type, fn) => { assert.equal(element, control); listeners.set(type, fn); },
     setGameUIEnabled: noop, startupPreparation: { abort: noop }, stopRuntime: async () => {}, releaseAppearanceCaches: noop
   };
@@ -277,7 +280,7 @@ function hostFixture() {
     let mapRenderWork = null, mapRestoreWork = null, viewRevision = 0;
     let rendererInit = null, compileWork = null, firstFrameWork = null, riderPreparationWork = null;
     let dirtyView = false, lastOwner = null, lifecycleReady = false, currentFps = 0;
-    let windowFocused = true, bookingSuspended = false, bookingClearancePending = false;
+    let windowFocused = true, bookingSuspended = false, bookingClearancePending = false, arrivalHold = null;
     let lastTime = null, elapsed = 0, titleElapsed = 0, frameCount = 0, fpsTimer = 0, nextPlayerSave = Infinity, warmedUp = true;
     ${section('  function owner()', '  function compileRider(')}
     ${section('  function compileRider(', '  const riderSelection =')}

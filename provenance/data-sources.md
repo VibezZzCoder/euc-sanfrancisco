@@ -3,7 +3,7 @@
 **Provenance, not current gameplay instructions.** Retained from `unable12/slop-sanfrancisco`
 `bdd5d37ed5f5cbb93402e677044f49e498b267e2` (original path `docs/data-sources.md`). The phase/flight descriptions
 below document that source snapshot. SF EUC's first release requires usable regional riding, not flight arrivals.
-Runtime data is committed; do not execute the historical download/regeneration commands for this adaptation.
+Runtime data is committed. A DataSF and USGS refresh was approved on 2026-11-28 for city-wide street and building work. Existing OpenStreetMap inputs are unchanged. The Phase 6 commands below describe the historical build.
 Historical reports and research describe the upstream snapshot; this public record retains the source endpoints and data terms.
 
 **Historical source review: 2026-10-22.** Dataset IDs, fields and licences are listed below. This file documents the
@@ -52,7 +52,7 @@ Check each geometry column name against `/api/views/<id>.json` once in P1.5. The
 | Source | License | Attribution text |
 |---|---|---|
 | DataSF datasets above | PDDL (Land Use: CC0) | "City and County of San Francisco / DataSF" (courtesy, not required) |
-| USGS 3DEP | Public domain as US government work: **confirm on the product page in P1.5 and record it here** | "USGS 3D Elevation Program" |
+| USGS 3DEP | Public domain (the 1 m product metadata explicitly says “All 3DEP products are public domain”; links below) | "USGS 3D Elevation Program" |
 | OpenStreetMap | ODbL 1.0 | "© OpenStreetMap contributors"; the generated `sf-geodata.js` is an ODbL derived database (state this in `NOTICE.md`) |
 
 ## Phase 6 regional snapshot (2026-10-22)
@@ -100,3 +100,32 @@ Regional flight destinations project onto measured DataSF city street segments: 
 (Golden Gate viewpoint), and the highest sampled Twin Peaks Blvd segment midpoint. OSM landmark anchors determine the
 first two headings; Twin Peaks faces the downtown world origin. These are flight arrivals because regional roads do not
 have the core’s driving network. No landmark coordinate or terrain elevation is invented.
+
+## City-wide refresh (2026-11-28)
+
+The city box already reaches 37.84° N, including both bridge landings. `tools/fetch-geodata.mjs --box city --only dem` looks up USGS 3DEP 1 m GeoTIFFs through The National Map. The four `CA_SanFrancisco_B23` tiles (UTM zone 10, x54/55 and y418/419, published 2024-08-26) are preferred. Other 1 m surveys at x54y419 can fill missing pixels on the Marin side; overlapping tile bounds alone do not guarantee a usable elevation. `tools/dem-patch.mjs --rect x0,z0,x1,z1 --cell 1|2|4 --out file.bin` reuses the core’s pixel-centred four-sample filter, land-only Gaussian and Uint16 encoding. Rectangles use inclusive world coordinates with a maximum side of 2,048 m. `--check` verifies contributing GeoTIFF hashes against the raw manifest and regenerates the output for byte comparison. The source names, SHA-256, missing sample count and NAVD88-metre datum are in the SFB1 header. Missing bare-earth samples are filled at the core water level; check for inland gaps before using a coastal patch.
+
+At Vista Point the `CA_NoCal_Wildfires_B5b_QL1_2018` x54y419 tile (published 2020-01-14) supplies bare earth missing from `CA_SanFrancisco_B23`. Its non-QL1 neighbour from the same tile index (`CA_NoCAL_Wildfires_B5b_2018`, published 2020-03-18) fills some missing coastal samples at Fort Point. All three product metadata records specify public domain, NAVD88 metres and NAD83 UTM; see [SF](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SanFrancisco_B23/metadata/USGS_1M_10_x54y419_CA_SanFrancisco_B23.xml) and [Marin QL1](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_NoCal_Wildfires_B5b_QL1_2018/metadata/USGS_1m_x54y419_CA_NoCal_Wildfires_B5b_QL1_2018.xml). On the outer coast the patch cutter uses the existing 4 m regional water mask to normalize mapped water below 5 m to the common bay level, retaining dry land and upland reservoirs. Where used, the patch header records the mask SHA-256, its OpenStreetMap attribution and ODbL terms. `missingLand` flags missing raw samples on mapped regional land.
+
+DataSF source: City and County of San Francisco. `tools/fetch-geodata.mjs --box city --only datasf` queries intersecting features, retains their full source geometry, orders by row ID and checks counts against the server. The street-tree and curb-ramp inventories use bounded latitude and longitude instead. Each feature occupies one line of the resulting FeatureCollection so offline processing can stream one feature at a time. `--datasets streets,curbs` selects named tables; `--verify` checks every local source hash. OpenStreetMap inputs are unchanged. Fields and licences of the additional datasets (metadata: `https://data.sf.gov/api/views/<id>.json`):
+
+| Dataset | ID | Column | Licence | Fields of interest |
+|---|---|---|---|---|
+| Parcels – Active and Retired | `acdm-wktn` | `shape` | PDDL | `active=true`, `mapblklot`, `blklot`, `zoning_code`, `zoning_district`; polygon edges are lot boundaries |
+| Assessor Historical Secured Property Tax Rolls | `wv5m-vpq2` | `the_geom` | PDDL | Architectural subset of closed roll 2025: `parcel_number`, `year_property_built`, `use_code`, `use_definition`, `number_of_stories`, `lot_frontage`, `lot_depth`; multiple assessments may refer to one building |
+| Speed Limits per Street Segment | `3t7b-gebn` | `shape` | PDDL | `cnn`, `speedlimit`, `status`, `schoolzone_limit` |
+| Parking Meters | `8vzz-qzz9` | `shape` | PDDL | `active_meter_flag`, `on_offstreet_type`, `street_seg_ctrln_id`, `cap_color`, `orientation` |
+| Parking regulations (except non-metered color curb) | `hi6h-neyh` | `shape` | PDDL | `regulation`, `days`, `hours`, `rpparea1`, `conflict` |
+| Curb Ramps | `ch9w-7kih` | `latitude,longitude` (`location` is a legacy Socrata location column) | PDDL | `crexist`, `cnn`, `curbreturnloc`, `positiononreturn`, `sloperangeid`, condition flags |
+| Analysis Neighborhoods | `j2bu-swwd` | `the_geom` | PDDL | `nhood`; polygon holes retained |
+| Zoning Map – Zoning Districts | `3i4a-hu95` | `the_geom` | PDDL | `zoning`, `districtna`, `zoning_sim`, `gen` |
+
+The existing Land Use table has parcel/group geometry and use/floor-space fields (`resunits`, `retail`, `pdr`, `mips`, `mapblklot`), but no year-built column. Curbs and Islands contains **linework**; `tools/geo-curbs.mjs` closes and traces it into block/island polygons. Muni Simple Routes describes transit service paths, not the position or installation of overhead wires.
+# Twin Peaks detailed terrain
+
+`data/patches/twin-peaks.bin` is a 2 m cut from USGS 3DEP `CA_SanFrancisco_B23`, tile `USGS_1M_10_x54y418_CA_SanFrancisco_B23.tif` (public domain; NAD83 UTM zone 10N, NAVD88 metres). Source SHA-256 `ff3afb13eb3bc64996aa3318825efef82b34ead35ad4c8342b7136e04ca4d07f`. Verify with `node tools/dem-patch.mjs --rect -4416,3504,-3696,4464 --cell 2 --out data/patches/twin-peaks.bin --check`. Expected binary SHA-256 `00e0f2ac2f0f8d0cc219534cb2df83676ce9b47ab1f6699b7debc249abe7c6f5`. Full uses a 16 m blended perimeter where it meets the existing regional terrain. Light does not fetch this file.
+
+`tools/build-twin-peaks-lines.mjs --check` verifies the local excerpt from DataSF streets (CNN 12768000, 12770000, 12771000, 12773000, 3996000) and kerbs (object IDs 5636–5638). The kerb curves are simplified to 22 cm. The three open kerb lines show the edges and openings of the lookout; links between their ends and the bay striping are inferred. The eastern branches are traced against the elevation model and photographs.
+### Christmas Tree Point service island
+
+`js/sf-twin-peaks-compound.js` carries four exterior rings from the same DataSF SF16 building-footprint download as the regional houses. Source building IDs are printed beside each ring. Coordinates use `tools/frame.json` and are rounded to 1 cm. The reddish service roof, separate antenna pads, fenced yard and two local masts follow photo 022 (2018) and ground photographs 021/028/034. Their heights and finishes are estimates. The 309.19 m first return in the footprint data is an elevation. Kerbs 5636–5638 and the local 2 m terrain constrain the parking margins; the striping itself is inferred.

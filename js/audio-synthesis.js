@@ -36,12 +36,11 @@ function normalizeLoop(buffer, rms, ceiling = 0.9) {
   return buffer;
 }
 
-function combustionBuffers(context, cylinders, diesel, seed) {
+function combustionBuffers(context, cylinders, diesel, seed, buffer = makeNow, key = '') {
   const rate = context.sampleRate;
   const referenceRPM = 1200;
   const highReferenceRPM = diesel ? 2400 : 3600;
   const cycles = 20; // Twenty complete four-stroke cycles, not a single repeating waveform.
-  const mechanical = context.createBuffer(1, Math.round(cycles * 120 / referenceRPM * rate), rate);
   const random = randomSequence(seed);
   const cylinderStrength = Array.from({ length: cylinders }, () => 0.83 + random() * 0.34);
   const cylinderDelay = Array.from({ length: cylinders }, () => (random() - 0.5) * 0.035);
@@ -85,10 +84,17 @@ function combustionBuffers(context, cylinders, diesel, seed) {
     return normalizeLoop(buffer, 0.30);
   }
 
+  // Two buffer steps (js/audio-prepare.js synthesises them in separate tasks); same arithmetic and order of samples as
+  // one step: the mechanical loop is written only by the reference exhaust and normalised before the high bank is made.
+  const low = buffer(`${key}.low`, () => {
+    const mechanical = context.createBuffer(1, Math.round(cycles * 120 / referenceRPM * rate), rate);
+    const exhaust = exhaustBuffer(referenceRPM, mechanical.getChannelData(0));
+    return { exhaust, mechanical: normalizeLoop(mechanical, diesel ? 0.22 : 0.18, 0.85) };
+  });
   return {
-    exhaust: exhaustBuffer(referenceRPM, mechanical.getChannelData(0)),
-    highExhaust: exhaustBuffer(highReferenceRPM),
-    mechanical: normalizeLoop(mechanical, diesel ? 0.22 : 0.18, 0.85),
+    exhaust: low?.exhaust,
+    highExhaust: buffer(`${key}.high`, () => exhaustBuffer(highReferenceRPM)),
+    mechanical: low?.mechanical,
     referenceRPM,
     highReferenceRPM
   };
@@ -110,7 +116,11 @@ function sirenSweepWave(context) {
   return context.createPeriodicWave(real, imaginary);
 }
 
-export function createSynthResources(context) {
+// Every shared buffer is made through `buffer(key, make)`: by default it calls make(); js/audio-prepare.js passes
+// buffers it synthesised earlier (same sample rate, same code) so the first gesture does not build them.
+const makeNow = (key, make) => make();
+
+function noiseBuffer(context) {
   const sampleRate = context.sampleRate;
   const noise = context.createBuffer(1, Math.round(sampleRate * 2), sampleRate);
   const samples = noise.getChannelData(0);
@@ -140,7 +150,11 @@ export function createSynthResources(context) {
   }
   const scale = Math.min(0.95 / peak, 0.30 / Math.sqrt(energy / samples.length));
   for (let i = 0; i < samples.length; i++) samples[i] *= scale;
+  return noise;
+}
 
+function impulseBuffer(context) {
+  const sampleRate = context.sampleRate;
   const impulse = context.createBuffer(2, Math.round(sampleRate * 0.7), sampleRate);
   const reflections = [0.017, 0.034, 0.061, 0.097, 0.153, 0.231];
   for (let channel = 0; channel < 2; channel++) {
@@ -163,15 +177,21 @@ export function createSynthResources(context) {
       }
     }
   }
+  return impulse;
+}
+
+export function createSynthResources(context, buffer = makeNow) {
+  const noise = buffer('noise', () => noiseBuffer(context));
+  const impulse = buffer('impulse', () => impulseBuffer(context));
 
   const wave = (harmonics) => context.createPeriodicWave(new Float32Array(harmonics.length), new Float32Array(harmonics));
   return {
     noise,
     impulse,
     combustion: {
-      sedan: combustionBuffers(context, 4, false, 0x73656461),
-      suv: combustionBuffers(context, 6, false, 0x73757631),
-      bus: combustionBuffers(context, 6, true, 0x64696573)
+      sedan: combustionBuffers(context, 4, false, 0x73656461, buffer, 'combustion.sedan'),
+      suv: combustionBuffers(context, 6, false, 0x73757631, buffer, 'combustion.suv'),
+      bus: combustionBuffers(context, 6, true, 0x64696573, buffer, 'combustion.bus')
     },
     sirenWave: wave([0, 1, 0.13, 0.29, 0.055, 0.11, 0.025, 0.045, 0.012, 0.018]),
     sirenSweep: sirenSweepWave(context),

@@ -6,7 +6,7 @@
 
 const { THREE } = window.NYC;
 const {
-  Fn, float, vec3, vec4, uniform, mix, pmremTexture, length, normalize, max, min, exp, abs, select, clamp, smoothstep, sin, If
+  Fn, float, vec3, vec4, uniform, mix, pmremTexture, length, normalize, max, min, exp, abs, select, clamp, smoothstep, sin, If, positionWorld, cameraPosition, dot
 } = window.NYC.TSL;
 const { SkyMesh } = window.NYC.Addons;
 const { SunLight } = window.NYC.Addons;
@@ -18,24 +18,24 @@ const TIME_PRESETS = {
     id: 'golden',
     name: 'Golden Hour · 17:45',
     // Crisp Manhattan canyon sun slicing across avenues & intersections so buildings, cars, trees & pedestrians cast sharp shadows
-    sunDir: new THREE.Vector3(-0.44, 0.58, -0.68).normalize(),
+    sunDir: new THREE.Vector3(-0.77, 0.31, -0.57).normalize(),
     sunColor: 0xffca92,
     sunIntensity: 5.8,
     hemiSky: 0x9abbe6,
     hemiGround: 0xc88a62, // Warm terracotta / limestone upward canyon bounce
-    hemiIntensity: 1.48,
+    hemiIntensity: 2.32, // Lift shaded masonry and riders under the lower sun.
     skyTop: 0x2c568c,
     skyHorizon: 0xebd1b5,
     fogColor: 0xdcc5ae,
     fogDensity: 0.00024,
     interiorGlow: 0.48,
     roadWetness: 0.28,
-    envIntensity: 0.54,
+    envIntensity: 1.05,
     canyonBounce: 0.52,
     turbidity: 8.0,
     rayleigh: 2.8,
-    mieCoefficient: 0.008,
-    mieDirectionalG: 0.88,
+    mieCoefficient: 0.004,
+    mieDirectionalG: 0.79,
     cloudCoverage: 0.36,
     cloudDensity: 0.38,
     skyExposure: 0.148,
@@ -49,7 +49,7 @@ const TIME_PRESETS = {
     sunIntensity: 6.6,
     hemiSky: 0xaad2ff,
     hemiGround: 0xb89678, // Warm sunlit masonry & pavement bounce
-    hemiIntensity: 1.58,
+    hemiIntensity: 1.80,
     skyTop: 0x225ea8,
     skyHorizon: 0xc8dff5,
     fogColor: 0xc6dcf2,
@@ -70,28 +70,28 @@ const TIME_PRESETS = {
   twilight: {
     id: 'twilight',
     name: 'Blue Hour · 19:15',
-    sunDir: new THREE.Vector3(-0.52, 0.36, -0.77).normalize(),
+    sunDir: new THREE.Vector3(-0.75, 0.09, -0.66).normalize(),
     sunColor: 0xff9466,
     sunIntensity: 3.1,
-    hemiSky: 0x4c6ca8,
-    hemiGround: 0x6e5048,
-    hemiIntensity: 0.85,
+    hemiSky: 0xb6d1ff,
+    hemiGround: 0x8792a9,
+    hemiIntensity: 2.22,
     skyTop: 0x102248,
     skyHorizon: 0xb86b6c,
     fogColor: 0x353c58,
     fogDensity: 0.00032,
     interiorGlow: 1.25,
     roadWetness: 0.55,
-    envIntensity: 0.36,
+    envIntensity: 0.72,
     canyonBounce: 0.32,
     turbidity: 9.5,
     rayleigh: 3.4,
-    mieCoefficient: 0.010,
-    mieDirectionalG: 0.90,
+    mieCoefficient: 0.003,
+    mieDirectionalG: 0.78,
     cloudCoverage: 0.40,
     cloudDensity: 0.42,
     skyExposure: 0.115,
-    nightFactor: 0.28
+    nightFactor: 0.55
   },
   midnight: {
     id: 'midnight',
@@ -99,16 +99,16 @@ const TIME_PRESETS = {
     sunDir: new THREE.Vector3(0.42, 0.68, -0.60).normalize(),
     sunColor: 0x8cb0e8,
     sunIntensity: 1.45,
-    hemiSky: 0x263a62,
-    hemiGround: 0x382e36,
-    hemiIntensity: 0.72,
+    hemiSky: 0x91accb,
+    hemiGround: 0x667792,
+    hemiIntensity: 1.10,
     skyTop: 0x060c1a,
     skyHorizon: 0x182640,
     fogColor: 0x0c1424,
     fogDensity: 0.00036,
     interiorGlow: 1.55,
     roadWetness: 0.62,
-    envIntensity: 0.30,
+    envIntensity: 0.48,
     canyonBounce: 0.18,
     turbidity: 4.0,
     rayleigh: 1.5,
@@ -158,13 +158,37 @@ class LightingSystem {
     // Calibrate SkyMesh raw radiance (EE=1000 * 0.04) into standard exposure=1.0 HDR range
     this.uSkyExposure = uniform(0.148);
     this.uNightFactor = uniform(0.0);
-    this.uNightSkyColor = uniform(new THREE.Color(0x0b1528));
+    this.uNightSkyColor = uniform(new THREE.Color(0x273854));
+    this.uOldSky = uniform(0);
+    // Night look provider (main.js sets it from js/night-look.js): hour id -> values, or null for today's preset.
+    this.nightLookFor = null;
+    this.nightLookUniforms = null;
     const rawSkyNode = this.sky.material.colorNode;
     this.sky.material.colorNode = Fn(() => {
       const raw = rawSkyNode;
-      const dayCol = raw.rgb.mul(this.uSkyExposure);
-      const finalSky = mix(dayCol, this.uNightSkyColor, this.uNightFactor);
-      return vec4(finalSky, float(1.0));
+      const radiance = raw.rgb.mul(this.uSkyExposure);
+      const peak = max(radiance.r, max(radiance.g, radiance.b));
+      // Compress forward scattering before the environment bake, preserving its hue.
+      const day = radiance.div(peak.mul(0.76).add(1));
+      const direction = normalize(positionWorld.sub(cameraPosition));
+      const horizon = float(1).sub(smoothstep(0, 0.52, direction.y));
+      const night = this.uNightSkyColor.mul(horizon.mul(0.78).add(0.22));
+      const alignment = dot(direction, cityUniforms.uSkySunDir);
+      // Only the compact disc exceeds the bloom threshold. The environment capture excludes it.
+      const disc = smoothstep(0.99994, 0.99999, alignment).mul(4.5)
+        .add(smoothstep(0.9975, 1, alignment).mul(0.42));
+      const sunlight = cityUniforms.uSunColor.mul(disc).mul(this.sky.showSunDisc)
+        .mul(float(1).sub(smoothstep(0.5, 0.85, this.uNightFactor)));
+      // Dusk skylight persists overhead. Carry orange through rose before joining the blue dome.
+      const duskWeight = smoothstep(.1,.5,this.uNightFactor).mul(float(1).sub(smoothstep(.57,.8,this.uNightFactor)));
+      const dusk = mix(vec3(.065,.15,.36), vec3(.42,.30,.34), horizon.mul(.68));
+      const aureole = smoothstep(.88,1,alignment).pow(5);
+      const sunset = mix(dusk,vec3(.81,.31,.095),aureole).add(day.mul(.12));
+      // Night look (js/night-look.js): a share of the live build's dome composition (raw Preetham radiance mixed
+      // toward a fixed deep blue) under today's sun, Mie and night factor. uOldSky is 0 except at blue hour in a look
+      // other than Current; the environment is re-baked when it changes.
+      const old = mix(radiance, vec3(.0033465,.007499,.021219), this.uNightFactor);
+      return vec4(mix(mix(mix(day,night,this.uNightFactor),sunset,duskWeight).add(sunlight),old,this.uOldSky),float(1));
     })();
 
     // In reversedDepthBuffer mode ([1..0]), camera.far is z = 0.0 (whereas SkyMesh defaults to z = w)
@@ -236,6 +260,7 @@ class LightingSystem {
     this.uLayerTop = uniform(200.0);
     this.uFogTime = uniform(0.0);
     this.fogPreset = 'haze';
+    this.streetFade = null;
     this.applyPreset('golden');
     // Fog is composed from resolved depth in the final image graph and bloom prefilter.
     this.scene.fog = null;
@@ -305,15 +330,30 @@ class LightingSystem {
       return;
     }
     this.activePresetId = p.id;
+    // Night look: null at midday, golden hour and in the Current look, so every value below is today's preset.
+    const look = this.nightLookFor ? this.nightLookFor(p.id) : null;
+    if (this.nightLookUniforms) this.nightLookUniforms(cityUniforms, look);
+    this.uOldSky.value = look ? look.sky : 0;
 
     this.sunLight.color.setHex(p.sunColor);
     this.sunLight.intensity = p.sunIntensity;
     this.sunLight.position.copy(p.sunDir);
     this.sunLight.updateMatrixWorld();
 
-    this.hemiLight.color.setHex(p.hemiSky);
-    this.hemiLight.groundColor.setHex(p.hemiGround);
-    this.hemiLight.intensity = p.hemiIntensity;
+    // The midnight direction is the moon. For sunlight, blend between the
+    // actual elevations of golden hour and twilight rather than an hour switch.
+    const night = THREE.MathUtils.smoothstep(p.nightFactor, .55, .86);
+    const dusk = 1 - THREE.MathUtils.smoothstep(p.sunDir.y, TIME_PRESETS.twilight.sunDir.y, TIME_PRESETS.golden.sunDir.y);
+    const weight = Math.max(dusk, night);
+    this.streetFade = {
+      start: performance.now(), from: cityUniforms.uStreetSky.value.clone(),
+      to: new THREE.Vector3(weight, weight * THREE.MathUtils.lerp(.058, .030, night), night),
+      sky: this.hemiLight.color.clone(), ground: this.hemiLight.groundColor.clone(), intensity: this.hemiLight.intensity,
+      targetSky: look ? new THREE.Color().setRGB(...look.hemiSky) : new THREE.Color(p.hemiSky),
+      targetGround: look ? new THREE.Color().setRGB(...look.hemiGround) : new THREE.Color(p.hemiGround),
+      targetIntensity: look ? look.hemiIntensity : p.hemiIntensity
+    };
+    this.updateStreetFill(this.envRenderTarget ? performance.now() : Infinity);
 
     if (this.scene.fog) {
       this.scene.fog.color.setHex(p.fogColor);
@@ -342,19 +382,39 @@ class LightingSystem {
       cityUniforms.uCanyonBounce.value = p.canyonBounce;
     }
 
-    this.scene.environmentIntensity = p.envIntensity;
+    this.scene.environmentIntensity = look ? look.env : p.envIntensity;
     this.bakeEnvironmentMap();
     this.setFogPreset(this.fogPreset);
+  }
+
+  /** Night look: `provider(hourId)` -> values or null; `setUniforms(cityUniforms, values)`. Re-applies the hour (one
+   *  environment re-bake into the existing target, the hemisphere fades over the usual 320 ms). */
+  setNightLook(provider, setUniforms) {
+    this.nightLookFor = provider;
+    this.nightLookUniforms = setUniforms;
+    this.applyPreset(this.activePresetId, true);
   }
 
   setFogPreset(id) {
     this.fogPreset = ['clear', 'haze', 'marine'].includes(id) ? id : 'haze';
     this.uMarine.value = this.fogPreset === 'marine' ? 1 : 0;
     const p = TIME_PRESETS[this.activePresetId] || TIME_PRESETS.golden;
-    this.uFogDensity.value = p.fogDensity * (this.fogPreset === 'clear' ? 0.25 : this.fogPreset === 'marine' ? 0.35 : 1);
+    this.uFogDensity.value = p.fogDensity * (this.fogPreset === 'clear' ? 0.20 : this.fogPreset === 'marine' ? 0.35 : 0.55);
+  }
+
+  updateStreetFill(now) {
+    const fade = this.streetFade;
+    if (!fade) return;
+    const blend = THREE.MathUtils.smoothstep(now - fade.start, 0, 320);
+    cityUniforms.uStreetSky.value.lerpVectors(fade.from, fade.to, blend);
+    this.hemiLight.color.lerpColors(fade.sky, fade.targetSky, blend);
+    this.hemiLight.groundColor.lerpColors(fade.ground, fade.targetGround, blend);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(fade.intensity, fade.targetIntensity, blend);
+    if (blend === 1) this.streetFade = null;
   }
 
   update(focusPos, elapsed = 0) {
+    this.updateStreetFill(performance.now());
     this.uFogTime.value = elapsed;
     this.uLayerTop.value = 200 + Math.sin(elapsed * 0.006) * 40;
     const p = TIME_PRESETS[this.activePresetId] || TIME_PRESETS.golden;

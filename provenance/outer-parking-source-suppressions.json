@@ -1,0 +1,989 @@
+{
+ "description": "Kerb parking the outer street-life bake leaves out at the source (tools/build-outer-streetlife.mjs): the suppressions outer traffic's joint fit found (tools/build-outer-paths.mjs writes provenance/outer-parking-suppressions.json), carried over here so that the two bakes do not invalidate each other. A strip parks nowhere; a space's position takes no car. When the paths bake still reports a suppression, append it here and re-bake street life, then paths.",
+ "carriedFrom": "provenance/outer-parking-suppressions.json at euc@7dad544 (outer traffic round 3)",
+ "rules": [
+  "A one-way link whose single live lane is narrower than 3.5 m between the parked rows (inner envelope edges, half width 0.90 m) parks on one kerb only: the kerb with fewer spaces gives way (ties: not the garage side, else the left kerb, side -1).",
+  "A parked space that the footprint (half width 1.07 m, half length 2.30 m, +3 cm) of the only lane of a way, or of a straight move through a junction, overlaps is suppressed alone; other conflicts drop the lane or forbid the move."
+ ],
+ "strips": [
+  {
+   "edgeIndex": 16336,
+   "side": -1,
+   "street": "FLORENTINE AVE",
+   "at": [
+    -3661.63,
+    8444.92
+   ],
+   "widthBetweenRows": 2.9,
+   "spaces": 3,
+   "otherKerbSpaces": 15,
+   "reason": "one-way single lane 2.90 m between the parked rows (contract 3.5 m): the kerb with fewer spaces parks nowhere"
+  },
+  {
+   "edgeIndex": 16875,
+   "side": 1,
+   "street": "ELLSWORTH ST",
+   "at": [
+    -1138.19,
+    6057.9
+   ],
+   "widthBetweenRows": 3.36,
+   "spaces": 2,
+   "otherKerbSpaces": 15,
+   "reason": "one-way single lane 3.36 m between the parked rows (contract 3.5 m): the kerb with fewer spaces parks nowhere"
+  },
+  {
+   "edgeIndex": 17214,
+   "side": -1,
+   "street": "DORLAND ST",
+   "at": [
+    -2420.63,
+    2956.49
+   ],
+   "widthBetweenRows": 2.89,
+   "spaces": 4,
+   "otherKerbSpaces": 19,
+   "reason": "one-way single lane 2.89 m between the parked rows (contract 3.5 m): the kerb with fewer spaces parks nowhere"
+  },
+  {
+   "edgeIndex": 17251,
+   "side": 1,
+   "street": "DOWNEY ST",
+   "at": [
+    -3992.19,
+    2290.81
+   ],
+   "widthBetweenRows": 2.91,
+   "spaces": 11,
+   "otherKerbSpaces": 17,
+   "reason": "one-way single lane 2.91 m between the parked rows (contract 3.5 m): the kerb with fewer spaces parks nowhere"
+  },
+  {
+   "edgeIndex": 17859,
+   "side": 1,
+   "street": "DELMAR ST",
+   "at": [
+    -3846.42,
+    2272.01
+   ],
+   "widthBetweenRows": 2.91,
+   "spaces": 8,
+   "otherKerbSpaces": 17,
+   "reason": "one-way single lane 2.91 m between the parked rows (contract 3.5 m): the kerb with fewer spaces parks nowhere"
+  },
+  {
+   "edgeIndex": 21637,
+   "side": -1,
+   "street": "ANDERSON ST",
+   "at": [
+    -1157.29,
+    5554.7
+   ],
+   "widthBetweenRows": 3.37,
+   "spaces": 2,
+   "otherKerbSpaces": 2,
+   "reason": "one-way single lane 3.37 m between the parked rows (contract 3.5 m): the kerb with fewer spaces parks nowhere"
+  },
+  {
+   "edgeIndex": 21638,
+   "side": 1,
+   "street": "ANDERSON ST",
+   "at": [
+    -1164.09,
+    5652.23
+   ],
+   "widthBetweenRows": 3.37,
+   "spaces": 1,
+   "otherKerbSpaces": 14,
+   "reason": "one-way single lane 3.37 m between the parked rows (contract 3.5 m): the kerb with fewer spaces parks nowhere"
+  }
+ ],
+ "spaces": [
+  {
+   "street": "JUAN BAUTISTA CIR",
+   "at": [
+    -6735.54,
+    7772.5
+   ],
+   "side": 1,
+   "why": "a straight move through the junction",
+   "way": 9464,
+   "to": 11539
+  },
+  {
+   "street": "LOMITA AVE",
+   "at": [
+    -6233.91,
+    3298.35
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 8357,
+   "lane": 0
+  },
+  {
+   "street": "ALOHA AVE",
+   "at": [
+    -6204.04,
+    3446.28
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 16222,
+   "lane": 0
+  },
+  {
+   "street": "NORIEGA ST",
+   "at": [
+    -5842.98,
+    3737.36
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 6910,
+   "lane": 0
+  },
+  {
+   "street": "NORIEGA ST",
+   "at": [
+    -5833.69,
+    3744.73
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 6910,
+   "lane": 0
+  },
+  {
+   "street": "NORIEGA ST",
+   "at": [
+    -5825.01,
+    3754.28
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 6910,
+   "lane": 0
+  },
+  {
+   "street": "NORIEGA ST",
+   "at": [
+    -5811.34,
+    3770.54
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 6910,
+   "lane": 0
+  },
+  {
+   "street": "GRANADA AVE",
+   "at": [
+    -4869.09,
+    7062.61
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 10747,
+   "lane": 0
+  },
+  {
+   "street": "OCEAN AVE",
+   "at": [
+    -4888.92,
+    7171.98
+   ],
+   "side": -1,
+   "why": "a straight move through the junction",
+   "way": 6617,
+   "to": 6620
+  },
+  {
+   "street": "LINCOLN BLVD",
+   "at": [
+    -4820.59,
+    -1451.38
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 942,
+   "lane": 0
+  },
+  {
+   "street": "LINCOLN BLVD",
+   "at": [
+    -4817.54,
+    -1450.25
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 942,
+   "lane": 0
+  },
+  {
+   "street": "BELLA VISTA WAY",
+   "at": [
+    -4350.03,
+    5885.08
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 15128,
+   "lane": 0
+  },
+  {
+   "street": "DELMAR ST",
+   "at": [
+    -3804.17,
+    2549.73
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 12821,
+   "lane": 0
+  },
+  {
+   "street": "PORTOLA DR",
+   "at": [
+    -3729.79,
+    4600.63
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 5644,
+   "lane": 0
+  },
+  {
+   "street": "PORTOLA DR",
+   "at": [
+    -3726.01,
+    4595.84
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 5644,
+   "lane": 0
+  },
+  {
+   "street": "PORTOLA DR",
+   "at": [
+    -3706.19,
+    4438.4
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 5644,
+   "lane": 0
+  },
+  {
+   "street": "GOLD MINE DR",
+   "at": [
+    -3154.31,
+    5491.42
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 10808,
+   "lane": 0
+  },
+  {
+   "street": "GOLD MINE DR",
+   "at": [
+    -3126.14,
+    5490.13
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 10808,
+   "lane": 0
+  },
+  {
+   "street": "MISSION ST",
+   "at": [
+    -3102.26,
+    7487.53
+   ],
+   "side": -1,
+   "why": "a straight move through the junction",
+   "way": 7509,
+   "to": 7508
+  },
+  {
+   "street": "MISSION ST",
+   "at": [
+    -3099.77,
+    7483.57
+   ],
+   "side": -1,
+   "why": "a straight move through the junction",
+   "way": 7509,
+   "to": 7508
+  },
+  {
+   "street": "DIAMOND ST",
+   "at": [
+    -2878.67,
+    5532.25
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 12778,
+   "lane": 0
+  },
+  {
+   "street": "NOE ST",
+   "at": [
+    -2591.64,
+    4507.66
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 6885,
+   "lane": 0
+  },
+  {
+   "street": "TRUMBULL ST",
+   "at": [
+    -2401.88,
+    6451.13
+   ],
+   "side": -1,
+   "why": "a straight move through the junction",
+   "way": 2803,
+   "to": 7601
+  },
+  {
+   "street": "GUERRERO ST",
+   "at": [
+    -1773.87,
+    4681.2
+   ],
+   "side": -1,
+   "why": "a straight move through the junction",
+   "way": 10592,
+   "to": 10589
+  },
+  {
+   "street": "HOLLY PARK CIR",
+   "at": [
+    -1478.35,
+    5747.29
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 10069,
+   "lane": 0
+  },
+  {
+   "street": "CORTLAND AVE",
+   "at": [
+    -1441.22,
+    5496.42
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 13138,
+   "lane": 0
+  },
+  {
+   "street": "ALPHA ST",
+   "at": [
+    -13.37,
+    8089.69
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 16224,
+   "lane": 0
+  },
+  {
+   "street": "SAN BRUNO AVE",
+   "at": [
+    -21.99,
+    8464.54
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 4541,
+   "lane": 0
+  },
+  {
+   "street": "SAN BRUNO AVE",
+   "at": [
+    -18.23,
+    8461.76
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 4541,
+   "lane": 0
+  },
+  {
+   "street": "LOIS LN",
+   "at": [
+    303.34,
+    8375.13
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 569,
+   "lane": 0
+  },
+  {
+   "street": "HAWES ST",
+   "at": [
+    1174.17,
+    7555.55
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 10360,
+   "lane": 0
+  },
+  {
+   "street": "CARROLL AVE",
+   "at": [
+    1243.51,
+    7424.3
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 14088,
+   "lane": 0
+  },
+  {
+   "street": "NEWCOMB AVE",
+   "at": [
+    1442.13,
+    6199.36
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 7015,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1522.18,
+    3685.76
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1528.26,
+    3685.29
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1534.34,
+    3684.81
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1540.42,
+    3684.33
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1546.5,
+    3683.86
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1552.58,
+    3683.38
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1558.66,
+    3682.9
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1564.75,
+    3682.43
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1570.83,
+    3681.95
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1576.91,
+    3681.47
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1582.99,
+    3681
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1589.07,
+    3680.52
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1595.15,
+    3680.05
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19330,
+   "lane": 0
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1538.27,
+    7726.06
+   ],
+   "side": 1,
+   "why": "a straight move through the junction",
+   "way": 19285,
+   "to": 19289
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1541.83,
+    7721.11
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 19285,
+   "lane": 0
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1545.4,
+    7716.16
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 19285,
+   "lane": 0
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1548.06,
+    7712.32
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 19285,
+   "lane": 0
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1569.37,
+    7682.38
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 19285,
+   "lane": 0
+  },
+  {
+   "street": "LINCOLN BLVD",
+   "at": [
+    -4821.99,
+    -1451.93
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 942,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "LINCOLN BLVD",
+   "at": [
+    -4818.95,
+    -1450.78
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 942,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "PORTOLA DR",
+   "at": [
+    -3730.87,
+    4601.98
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 5631,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "PORTOLA DR",
+   "at": [
+    -3726.99,
+    4597.08
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 5631,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "DEARBORN ST",
+   "at": [
+    -1830.79,
+    2984.9
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 12883,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "DEARBORN ST",
+   "at": [
+    -1830.27,
+    2988.11
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 12883,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "GUERRERO ST",
+   "at": [
+    -1773.75,
+    4682.77
+   ],
+   "side": -1,
+   "why": "a straight move through the junction",
+   "way": 10573,
+   "to": 10570,
+   "round": 2
+  },
+  {
+   "street": "ALPHA ST",
+   "at": [
+    -14.4,
+    8090.88
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 16206,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "SAN BRUNO AVE",
+   "at": [
+    -23.25,
+    8465.49
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 4528,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "SAN BRUNO AVE",
+   "at": [
+    -19.44,
+    8462.65
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 4528,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1525.22,
+    3685.52
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1531.3,
+    3685.04
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1537.38,
+    3684.57
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1543.46,
+    3684.09
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1549.54,
+    3683.62
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1555.62,
+    3683.14
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1561.71,
+    3682.67
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1567.79,
+    3682.19
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1573.87,
+    3681.71
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1579.95,
+    3681.23
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1586.23,
+    3680.75
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "23RD ST",
+   "at": [
+    1593.58,
+    3680.17
+   ],
+   "side": -1,
+   "why": "the only lane of its way in this direction",
+   "way": 19312,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1536.53,
+    7728.57
+   ],
+   "side": 1,
+   "why": "a straight move through the junction",
+   "way": 19267,
+   "to": 19271,
+   "round": 2
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1540.18,
+    7723.43
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 19267,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1544.48,
+    7717.44
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 19267,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1547.21,
+    7713.55
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 19267,
+   "lane": 0,
+   "round": 2
+  },
+  {
+   "street": "ARELIOUS WALKER DR",
+   "at": [
+    1568.49,
+    7683.6
+   ],
+   "side": 1,
+   "why": "the only lane of its way in this direction",
+   "way": 19267,
+   "lane": 0,
+   "round": 2
+  }
+ ],
+ "rule": "A recorded position takes no car whose body comes within 3 m of it along the kerb (0.5 m across): the lane footprint that clipped one space clips its neighbours once the row is repacked."
+}

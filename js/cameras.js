@@ -49,6 +49,10 @@ class CameraSystem {
     this.zoomMultiplier = 1.0;
     this.isDragging = false;
     this.userOrbitTimer = 0;
+    // An arrival that must ride away along a walk while its subject stands to one side
+    // (opt-in per destination): the chase camera looks along its arrival orbit, not the
+    // wheel's heading, until the orbit has eased back to zero.
+    this.arrivalFraming = false;
 
     this.currentPos = new THREE.Vector3(0, 10, 380);
     this.currentLookAt = new THREE.Vector3(0, 8, 440);
@@ -186,6 +190,9 @@ class CameraSystem {
 
   resetForTeleport() {
     // Arrive with a fresh chase view, without carrying a previous drive or gesture into the destination.
+    this.arrivalFraming = false;
+    this.arrivalPitch = false;
+    this.arrivalLookUp = 0;
     this._clearPointers();
     this.isDragging = false;
     this.resetOrbit();
@@ -260,6 +267,11 @@ class CameraSystem {
     if (!this.isDragging && this.userOrbitTimer <= 0 && Math.abs(entity.speed) > 0.5) {
       this.orbitYawOffset -= Math.round(this.orbitYawOffset / (Math.PI * 2)) * (Math.PI * 2);
       this.orbitYawOffset += (0.0 - this.orbitYawOffset) * (1 - Math.exp(-dt * 2.2));
+      // an arrival's opt-in pitch (headroom for a tall landmark) eases back to the default once the rider moves
+      if (this.arrivalPitch) {
+        this.orbitPitchOffset += (0.09 - this.orbitPitchOffset) * (1 - Math.exp(-dt * 2.2));
+        if (Math.abs(this.orbitPitchOffset - 0.09) < 0.005) { this.orbitPitchOffset = 0.09; this.arrivalPitch = false; }
+      }
     }
 
     // The follow cameras pull back with speed, eased so that they drift back as the entity speeds up (and in as it
@@ -268,6 +280,7 @@ class CameraSystem {
     const speedLag = this.smoothedSpeed * 0.1;
 
     const totalYaw = entity.heading + this.orbitYawOffset;
+    if (this.arrivalFraming && Math.abs(this.orbitYawOffset) < 0.01) this.arrivalFraming = false;
 
     switch (this.titleOrbit ? 'title' : this.activePresetId) {
       case 'title': {
@@ -283,7 +296,10 @@ class CameraSystem {
 
       case 'chase': {
         const dist = entity.chaseDistance * this.zoomMultiplier * (1 + Math.min(0.25, this.smoothedSpeed * 0.01));
-        const height = entity.chaseHeight * this.zoomMultiplier + Math.sin(this.orbitPitchOffset) * dist * 0.85;
+        // A framed arrival looks up at a tall subject across the street: the camera drops by a
+        // metre and its look rises, so towers and the rider both fit; eases out with the orbit.
+        const framing = this.arrivalFraming ? Math.min(1, Math.abs(this.orbitYawOffset) / 0.5) : 0;
+        const height = entity.chaseHeight * this.zoomMultiplier + Math.sin(this.orbitPitchOffset) * dist * 0.85 - framing;
         const horizDist = Math.cos(this.orbitPitchOffset) * dist + speedLag;
 
         desiredPos.set(
@@ -293,10 +309,12 @@ class CameraSystem {
         );
 
         const lookUpBias = 1.55; // a standing rider's chest, plus cameraTargetOffset (euc-rider.js)
+        const lookYaw = this.arrivalFraming ? totalYaw : entity.heading;
         desiredLook.set(
-          entity.position.x + Math.sin(entity.heading) * 5.2,
-          entity.position.y + entity.cameraTargetOffset.y + lookUpBias,
-          entity.position.z + Math.cos(entity.heading) * 5.2
+          entity.position.x + Math.sin(lookYaw) * 5.2,
+          // arrivalLookUp: extra metres a framed arrival's aim rises (a tall tower close above: Coit), easing out with the orbit
+          entity.position.y + entity.cameraTargetOffset.y + lookUpBias + framing * (1.2 + (this.arrivalLookUp || 0)),
+          entity.position.z + Math.cos(lookYaw) * 5.2
         );
         break;
       }

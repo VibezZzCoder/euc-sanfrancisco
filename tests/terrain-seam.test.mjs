@@ -14,6 +14,7 @@ const root=new URL('../',import.meta.url),read=p=>readFileSync(new URL(p,root),'
 const near=(a,b,e=1e-8)=>assert.ok(Math.abs(a-b)<e,`${a} != ${b}`);
 function context() {
   const c=vm.createContext({window:{NYC:{THREE,TSL,cityUniforms:{uInteriorGlow:TSL.uniform(0),uTime:TSL.uniform(0)},
+    parkLawnAlbedo:()=>TSL.vec3(.1), streetSkyResponse(){},
     createTerrainMaterial:()=>new THREE.MeshStandardNodeMaterial(),SHADOW_PROXY_LAYER:3}},
     console:{info(){}},location:{search:''},URLSearchParams});
   const load=name=>vm.runInContext(read(`js/${name}.js`),c);

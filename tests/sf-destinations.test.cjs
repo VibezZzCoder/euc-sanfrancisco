@@ -83,7 +83,23 @@ test('every landmark arrival faces its landmark; Alcatraz, Palace, turntable and
   for(const d of N.SF_DESTINATIONS) {
     const p=d.arrival,s=site(d);
     if(!p||!s||['salesforce-park','salesforce-transit-center','yerba-buena-island','alcatraz-island','paintedladies'].includes(d.id))continue;
-    assert.ok(Math.abs(wrap(Math.atan2(s.x-p.x,s.z-p.z)-p.heading))<0.35,d.id+' faces its landmark');
+    let eye=p, heading=p.heading, target=s;
+    if (d.id==='palace-of-fine-arts') {
+      assert.ok(Number.isFinite(p.orbitYaw), 'the Palace stand has an authored camera orbit');
+      // framed like the church fronts: without it the camera sat beside the rider looking along the walk, and a
+      // portrait phone lost the rider out of the frame
+      assert.equal(p.frameSubject, true, 'the Palace orbit is a framed arrival');
+      target={x:-4081.4,z:-1575.7}; // Rotunda, not the hall or the wheel's departure point.
+    }
+    if (Number.isFinite(p.orbitYaw)) {
+      // Resting chase view: the camera orbits behind the rider and looks 5.2 m down the clear walk.
+      const orbit=heading+p.orbitYaw, arm=4.8*Math.cos(.09);
+      eye={x:p.x-arm*Math.sin(orbit),z:p.z-arm*Math.cos(orbit)};
+      heading=Math.atan2(p.x+5.2*Math.sin(p.heading)-eye.x,p.z+5.2*Math.cos(p.heading)-eye.z);
+      // a framed arrival (frameSubject) looks along the orbit itself, through the rider
+      if (p.frameSubject) heading=orbit;
+    }
+    assert.ok(Math.abs(wrap(Math.atan2(target.x-eye.x,target.z-eye.z)-heading))<0.35,d.id+' frames its landmark');
   }
   for(const id of ['twinpeaks','goldengate']) {
     const d=N.SF_DESTINATIONS.find(d=>d.id===id),p=d.arrival,t=N.PLACE_DATA.regional[id].target;

@@ -104,25 +104,64 @@ function expectedUnion(f, raw) {
   return expected;
 }
 
-test('geometry/atlas and native trunk construction remain exact against the pinned pre-union source', differential, () => {
-  const construction = code => {
-    let prefix = code.slice(code.indexOf('const { THREE }'), code.indexOf('// 5. TREE FIELD'));
-    if (code === source) for (const [from, to] of [
-      ['function createLeafAtlasPixels() {', 'function createLeafAtlas() {'],
-      ['  return { level0, mipmaps: coverageMips(level0, ATLAS_SIZE, 2), tileMeters };\n}\n\nfunction createLeafAtlas() {\n  const { level0, mipmaps, tileMeters } = createLeafAtlasPixels();\n', ''],
-      ['  tex.mipmaps = mipmaps;', '  tex.mipmaps = coverageMips(level0, ATLAS_SIZE, 2);'],
-      ["  if (new URLSearchParams(globalThis.location?.search || '').get('sourcecopies') !== 'keep')\n    window.NYC.retainRegenerableTexture?.(tex, () => {\n      const fresh = createLeafAtlasPixels();\n      return [fresh.level0, ...fresh.mipmaps.map(m => m.data)];\n    });\n", ''],
-    ]) {
-      // Reverse only the exact CPU-source ownership seam; geometry/pixel algorithms still match the old pin.
-      assert.equal(prefix.split(from).length, 2, 'unique source-residency adaptation');
-      prefix = prefix.replace(from, to);
+// 2026-12-01 (treelod): the far level's cards and the far tile, and the near sprays' size, changed on purpose (sections
+// 1-4 of trees.js: atlas, species, skeleton, geometry). The historical field code keeps its own selection and pools and
+// is given the current construction, so these differentials still test the field; trunks are compared with the
+// untouched history separately.
+const prefixOf = code => code.slice(code.indexOf('const { THREE }'), code.indexOf('// 5. TREE FIELD'));
+const rebased = baseline ? baseline.replace(prefixOf(baseline), prefixOf(source)) : null;
+
+test('far crowns: same budget as the pinned source, near triangles unchanged, far cards flagged, standing on the near crown', differential, () => {
+  const sites = fixture(60), a = field(source, sites), b = field(baseline, sites);
+  try {
+    for (let s = 0; s < 6; s++) {
+      // (2026-12-02, night3 figs: the conifer was rebuilt as a few limbs carrying dense masses, with fewer triangles)
+      for (const v of [0, 1]) for (const l of [0, 1]) {
+        if (s === 5) assert.ok(a.stats.triangles[s][v][l] <= b.stats.triangles[s][v][l], 'conifer: no more triangles than before');
+        else assert.equal(a.stats.triangles[s][v][l], b.stats.triangles[s][v][l], 'near and middle levels add no triangle');
+      }
+      assert.ok(a.stats.cards[s][0][2] <= 18 && a.stats.cards[s][0][2] >= 12, 'far cards: at most the 18 of before');
+      assert.ok(a.stats.triangles[s][0][2] <= b.stats.triangles[s][0][2], 'far triangles: no more than before');
     }
-    return prefix;
-  };
-  assert.equal(hash(construction(source)), hash(construction(baseline)), 'unchanged pixel/geometry construction');
-  const sites = fixture(), a = field(source, sites), b = field(baseline, sites);
+    assert.equal(a.atlas.texture.image.width, b.atlas.texture.image.width);
+    assert.equal(a.atlas.texture.mipmaps.length, b.atlas.texture.mipmaps.length);
+    // Leaf box of a geometry; far cards are checked by their centres (their transparent margins overstate the crown)
+    const leafBox = g => {
+      const p = g.attributes.position, t = g.attributes.aTree, out = new THREE.Box3(), v = new THREE.Vector3();
+      for (let i = 0; i < p.count; i++) if (t.getX(i) > 0.5) out.expandByPoint(v.fromBufferAttribute(p, i));
+      return out;
+    };
+    const cardCentres = g => {
+      const p = g.attributes.position, t = g.attributes.aTree, out = new THREE.Box3(), c = new THREE.Vector3(), v = new THREE.Vector3();
+      let first = 0; while (first < p.count && t.getX(first) < 0.5) first++; // cards follow the bark, four vertices each
+      for (let i = first; i < p.count; i += 4) {
+        c.set(0, 0, 0); for (let k = 0; k < 4; k++) c.add(v.fromBufferAttribute(p, i + k)); out.expandByPoint(c.multiplyScalar(0.25));
+      }
+      return out;
+    };
+    for (const sp of ['plane', 'locust', 'elm', 'ficus', 'palm', 'conifer']) {
+      const far = a.meshes.find(m => m.name === `Trees_${sp}_lod2`).geometry, near = a.meshes.find(m => m.name === `Trees_${sp}_v0_lod0`).geometry;
+      const t = far.attributes.aTree;
+      for (let i = 0; i < t.count; i++) assert.equal(Math.floor(t.getW(i)) >= 1, t.getX(i) > 0.5, 'only far leaf cards carry the self-shade tenths');
+      const nt = near.attributes.aTree;
+      for (let i = 0; i < nt.count; i++) assert.ok(nt.getW(i) < 1, 'near cards carry none');
+      const n = leafBox(near), f = cardCentres(far), size = n.getSize(new THREE.Vector3()), spread = f.getSize(new THREE.Vector3());
+      assert.ok(n.clone().expandByVector(size.clone().multiplyScalar(0.1)).containsBox(f), `${sp}: far cards stand inside the near crown ${JSON.stringify([n.min, n.max, f.min, f.max].map(v => [v.x, v.y, v.z].map(x => +x.toFixed(2))))}`);
+      // and they spread over it: at least 40% of the near crown's width and depth (a palm's fronds: its head)
+      for (const k of ['x', 'z']) assert.ok(spread[k] / size[k] > 0.4, `${sp} far spread ${k} ${spread[k].toFixed(2)} of ${size[k].toFixed(2)}`);
+      // far UVs stay inside tile 3 (u, v >= 0.5)
+      const uv = far.attributes.uv;
+      for (let i = 0; i < uv.count; i++) if (t.getX(i) > 0.5) assert.ok(uv.getX(i) >= 0.5 && uv.getY(i) >= 0.5);
+    }
+    assert.equal(hash(JSON.stringify(a.bodies)), hash(JSON.stringify(b.bodies)), 'trunks unchanged');
+  } finally { dispose(a); dispose(b); }
+});
+
+test('geometry/atlas and native trunk construction remain exact against the pinned pre-union source', differential, () => {
+  const sites = fixture(), a = field(source, sites), b = field(rebased, sites), c = field(baseline, sites);
   try {
     assert.deepEqual(a.stats, b.stats); assert.equal(hash(JSON.stringify(a.bodies)), hash(JSON.stringify(b.bodies)));
+    assert.equal(hash(JSON.stringify(a.bodies)), hash(JSON.stringify(c.bodies)), 'native trunks unchanged against the untouched history');
     for (let mi = 0; mi < 30; mi++) {
       const x = a.meshes[mi], y = b.meshes[mi];
       for (const name of Object.keys(x.geometry.attributes)) assert.deepEqual(bytes(x.geometry.attributes[name].array), bytes(y.geometry.attributes[name].array));
@@ -133,7 +172,7 @@ test('geometry/atlas and native trunk construction remain exact against the pinn
     for (const f of [a, b]) for (const m of f.meshes) m.instanceMatrix = new THREE.StorageInstancedBufferAttribute(m.instanceMatrix.array, 16);
     for (let i = 0; i < 40; i++) compare(a, b, vec(700 - i * 40, i % 2 ? 12 : 120, -200 + i * 32));
     assert.equal(hash(JSON.stringify(a.bodies)), hash(JSON.stringify(b.bodies)));
-  } finally { dispose(a); dispose(b); }
+  } finally { dispose(a); dispose(b); dispose(c); }
 });
 
 const floatBits = new DataView(new ArrayBuffer(8));
@@ -320,7 +359,7 @@ test('compact common spheres enclose transformed full geometry AND actual shader
 });
 
 function plantedSites() {
-  const N = {}; for (const name of ['sf-geodata', 'city-config', 'terrain']) new Function('window', read(`js/${name}.js`))({ NYC: N });
+  const N = {}; for (const name of ['sf-geodata', 'city-config', 'terrain', 'sf-stairs']) new Function('window', read(`js/${name}.js`))({ NYC: N });
   const b = readFileSync(new URL('data/terrain-core.bin', root)), n = b.readUInt32LE(4), h = JSON.parse(b.toString('utf8', 8, 8 + n));
   N.Terrain.load(h, new Uint16Array(b.buffer.slice(b.byteOffset + 8 + n, b.byteOffset + b.length)));
   const code = read('js/sf-street-details.js'), a = code.indexOf('  const SPECIES_OF'), end = code.indexOf('  const treeField =', a);
@@ -328,11 +367,13 @@ function plantedSites() {
     (x, z) => N.Terrain.groundAt(x, z), N.CURB_H);
   return { sites, terrain: N.Terrain };
 }
+// Counts follow the planting as merged: 22,885 sites, 45,770 trunk prisms and 5,492,400 bytes since the Grant Avenue
+// package took one mapped tree out of the roadway (22,886 / 45,772 / 5,492,640 before the city rework).
 test('actual planting: raw oracle and union equivalence, exact retained bytes, bounded Node hook CPU costs', differential, t => {
-  const { sites, terrain } = plantedSites(), light = sun(); assert.equal(sites.length, 22886);
+  const { sites, terrain } = plantedSites(), light = sun(); assert.equal(sites.length, 22764); // Lombard's owned ground (city-config.js siteOwns, 0.5 m pad) keeps eight inventory trees off its stairs
   const a = field(source, sites, { terrain, lights: [light] }), b = field(baseline, sites, { terrain });
   try {
-    const u = a.inspect(); assert.equal(u.cellList.length, 410); assert.equal(a.bodies.prisms.length, 45772);
+    const u = a.inspect(); assert.equal(u.cellList.length, 410); assert.equal(a.bodies.prisms.length, 45528);
     assert.equal(hash(JSON.stringify(a.bodies)), hash(JSON.stringify(b.bodies)));
     const path = Array.from({ length: 120 }, (_, i) => { const x = -600 + i * 6; return camera(x, terrain.groundAt(x, -200) + 8, -200, Math.sin(i * .04) * .8); });
     for (let i = 0; i < path.length; i++) {
@@ -345,9 +386,9 @@ test('actual planting: raw oracle and union equivalence, exact retained bytes, b
       dispose(old); dispose(matching);
     }
     const capacity = f => f.meshes.reduce((n, m) => n + m.instanceMatrix.array.byteLength + m.geometry.attributes.aTreeData.array.byteLength, 0);
-    assert.equal(capacity(a), capacity(b)); assert.equal(capacity(a), 5492640);
+    assert.equal(capacity(a), capacity(b)); assert.equal(capacity(a), 5463360);
     const extraTypedBytes = u.spheres.byteLength + u.drawn.byteLength + u.dirty.byteLength + u.cellSpheres.byteLength + u.cellDrawCounts.byteLength;
-    assert.equal(extraTypedBytes, 403852);
+    assert.equal(extraTypedBytes, 401778);
     const blocks = { stationary: [[], []], movingAndTurning: [[], []] }, renderer = {};
     for (const [name, cameras] of [['stationary', Array(120).fill(path[0])], ['movingAndTurning', path]]) {
       for (let round = 0; round < 8; round++) for (const variant of round % 2 ? [1, 0] : [0, 1]) {

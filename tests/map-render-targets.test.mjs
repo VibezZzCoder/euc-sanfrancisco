@@ -20,7 +20,8 @@ function fixture() {
     applyViewportSize: () => calls.push('resize'),
     graphicsFailed: error => { throw error; },
     cameraSystem: { camera: { position: {} }, update: () => calls.push('camera') },
-    controllerManager: { getActiveEntity: () => ({ prepareView: () => calls.push('prepare') }) },
+    controllerManager: { getActiveEntity: () => ({ position: { x: 0, z: 0 }, prepareView: () => calls.push('prepare') }) },
+    region: { streetReady: () => true }, parked: null,
     updateWorldView: () => calls.push('world'),
     city: { updateSceneCulling: () => calls.push('cull') },
     renderPipeline: { render: () => calls.push('render') }

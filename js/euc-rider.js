@@ -281,6 +281,7 @@ export function createEucEntity(scene, sampler, { x, y, z, referenceY = y, headi
       measureNearSolids(sampler, render, nearSolids, rig.visualTyreRadius);
       rig.setNearSolids(nearSolids.lift, nearSolids.faces, nearSolids.along, seconds, nearSolids.normals);
       rig.apply(render);
+      globalThis.window?.NYC?.sfStairs?.seat(rig, render);
       rig.applyStatus(render.alert ?? 0, simSeconds, 1 - (render.recoverBlend ?? 0));
       headlight.update();
     },
