@@ -7,7 +7,7 @@ import { addGoldenGateService } from './sf-golden-gate-traffic.js';
 import { pass, mrt, output, normalView, positionView, metalness, roughness, vec2, vec4, smoothstep } from 'three/tsl';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js';
-import { releaseStaticGeometryCopies, staticSfMeshes, installSfGeometryResidency, releaseUploadedCanvases, uploadVisibleCanvasTextures, packLightVertexFormats } from './geometry-residency.js';
+import { releaseStaticGeometryCopies, staticSfMeshes, installSfGeometryResidency, releaseUploadedCanvases, uploadVisibleCanvasTextures, packLightVertexFormats, compactVertexAttribute } from './geometry-residency.js';
 import { releaseSfTerrainSource } from './source-residency.js';
 import { ThirdPersonControllerManager } from './controllers.js';
 import { CameraSystem, CAMERA_PRESETS } from './cameras.js';
@@ -411,6 +411,23 @@ export async function initApp(startup) {
     cityBlocks.finishTunnelOpenings(gradeSeparation);
     await stage('Fitting curbs and sidewalks to the hills…', 'curbs');
     cityGrid.finishCurbSurfaces(gradeSeparation.terrainCuts, gradeTopStart, mappedBuilding);
+    // Light (phones) only: the kerb/lawn ground pages are final here. Give them the compact normals the static-city
+    // release below would give them (same function, same values) and upload them now, so their CPU copies (~75 MiB)
+    // do not stay alive through traffic, transit, parks and the sampler handoff (the boot's live-memory peak, which
+    // made phones reload during the first load). `?earlystatic=0` keeps the old order (QA). Full never runs this.
+    if (worldTier.light && params.get('earlystatic') !== '0') {
+      const leads = [];
+      scene.getObjectByName('SFGround')?.traverse(o => { if (o.isMesh && o.userData.groundPage) leads.push(o); });
+      for (const lead of leads) {
+        const normal = lead.geometry.attributes.normal;
+        if (normal?.array instanceof Float32Array && normal.itemSize === 3 && normal.usage === THREE.StaticDrawUsage
+          && normal.array.every(v => v >= -1.0001 && v <= 1.0001)) {
+          const fresh = compactVertexAttribute('normal', normal, THREE.BufferAttribute);
+          lead.parent.traverse(o => { if (o.isMesh && o.geometry.attributes.normal === normal) o.geometry.setAttribute('normal', fresh); });
+        }
+      }
+      releaseStaticGeometryCopies(renderer, leads.map(mesh => ({ mesh })));
+    }
     cityGrid.terrain?.rebuild();
     streetDetails.finishOverhead(gradeSeparation);
     delete streetDetails.finishOverhead;
@@ -427,6 +444,30 @@ export async function initApp(startup) {
   await stage('Building UN Plaza and Zion riding lines…', 'parks');
   buildSFSkateparks(scene, city);
 
+  // Light (phones) only: page, bank, compact and upload the static city now, before the sampler handoff (the boot's
+  // live-memory peak), so the geometry's CPU copies are gone while the support store and index are built. Same calls,
+  // same order, minus the camera-dependent layer split (it touches layers only, no geometry). Nothing built between
+  // here and the culling stage goes under these roots (rider rig, officer, booking desk and sounds have their own).
+  // `?earlystatic=0` keeps the old order (QA). Full runs both steps in the culling stage, as before.
+  const cullingRoots = ['SFGround', 'SFBuildings', 'SFStreetDetails', 'SFLandmarks', 'SFBridges', 'SFMainPost',
+    'ManhattanCityGrid', 'ManhattanCityBlocks', 'ManhattanStreetDetails', 'ManhattanLandmarks', 'Boroughs']
+    .map(name => scene.getObjectByName(name)).filter(Boolean);
+  const vformats = params.get('vformats');
+  let cullingStats = null, vertexFormats = null, initialCopies = null;
+  const prepareStaticCity = () => {
+    cullingStats = city.setupSceneCulling(scene, cullingRoots, lightingSystem.sunLight.shadow);
+    city.SFWaterfrontKit.publishCells(scene);
+    city.bankStaticCasters(scene); // after publishCells: kit pages already own their parts' shadows
+    city.nodeAlphaTestCasters(scene); // no `alphaTest` on a caster: it re-keys every shadow render object each frame
+  };
+  const releaseStaticCity = () => {
+    vertexFormats = worldTier.light && vformats !== '0'
+      ? packLightVertexFormats(renderer, scene, THREE.BufferAttribute, { normals: vformats !== 'color', colors: vformats !== 'normal' }) : null;
+    initialCopies = params.get('geocopies') === 'keep' ? { attributes: 0, bytes: 0 }
+      : releaseStaticGeometryCopies(renderer, staticSfMeshes(scene));
+  };
+  const earlyStatic = worldTier.light && params.get('earlystatic') !== '0';
+  if (earlyStatic) { prepareStaticCity(); releaseStaticCity(); }
   await stage('Preparing the selected rider, wheel and controls…', 'rider');
   const playerState = createPlayerState({ isPlayableRider });
   const booking = createBookingDirector();
@@ -529,13 +570,7 @@ export async function initApp(startup) {
   };
 
   await stage('Preparing scene visibility and shadows…', 'culling');
-  const cullingRoots = ['SFGround', 'SFBuildings', 'SFStreetDetails', 'SFLandmarks', 'SFBridges', 'SFMainPost',
-    'ManhattanCityGrid', 'ManhattanCityBlocks', 'ManhattanStreetDetails', 'ManhattanLandmarks', 'Boroughs']
-    .map(name => scene.getObjectByName(name)).filter(Boolean);
-  const cullingStats = city.setupSceneCulling(scene, cullingRoots, lightingSystem.sunLight.shadow);
-  city.SFWaterfrontKit.publishCells(scene);
-  city.bankStaticCasters(scene); // after publishCells: kit pages already own their parts' shadows
-  city.nodeAlphaTestCasters(scene); // no `alphaTest` on a caster: it re-keys every shadow render object each frame
+  if (!earlyStatic) prepareStaticCity();
   city.splitRenderLayers(scene, [cameraSystem.camera]); // the sun cascades skip what does not cast
   // WebGL2 needs ordinary instance transforms, not WebGPU storage attributes.
   if (renderer.backend.isWebGPUBackend) scene.traverse(object => {
@@ -551,11 +586,7 @@ export async function initApp(startup) {
   const canvasCopies = releaseUploadedCanvases(renderer, scene, { search: params.toString(), light: worldTier.light }); // signs/atlases: 2D backing after upload
   // Canvas textures go up now, while the GPU process is idle (behind the geometry upload and the compiles they waited 2.2 s).
   if (params.get('texfirst') !== '0') canvasCopies.preloaded = uploadVisibleCanvasTextures(renderer, scene);
-  const vformats = params.get('vformats');
-  const vertexFormats = worldTier.light && vformats !== '0'
-    ? packLightVertexFormats(renderer, scene, THREE.BufferAttribute, { normals: vformats !== 'color', colors: vformats !== 'normal' }) : null;
-  const initialCopies = params.get('geocopies') === 'keep' ? { attributes: 0, bytes: 0 }
-    : releaseStaticGeometryCopies(renderer, staticSfMeshes(scene));
+  if (!earlyStatic) releaseStaticCity();
   const geometryResidency = installSfGeometryResidency(renderer, scene, { search: params.toString() });
   const geometryCopies = { canvases: canvasCopies, vertexFormats,
     get attributes() { return initialCopies.attributes + geometryResidency.stats.attributes; },

@@ -18,6 +18,18 @@ const ring = (p) => p.map((v) => ({ x: v.x ?? v[0], z: v.z ?? v[1] }));
 const validRing = (p) => p.length >= 3 && p.every((v) => finite(v.x) && finite(v.z));
 const planeAt = (p, x, z) => p.y + p.dx * (x - p.x) + p.dz * (z - p.z);
 const BITS = new Float64Array(1), WORDS = new Uint32Array(BITS.buffer); // addTriangles hash scratch
+// Light world only (while a compact-support certificate is open): addTrianglesPacked's per-call tables come from these
+// retained buffers (views of exactly the length a fresh array would have, so every value, ID and order is unchanged)
+// instead of ~360 MiB of fresh typed arrays over a phone boot. Emptied when the certificate is released.
+let packScratch = null;
+function scratchView(key, Ctor, n) {
+  const pool = packScratch;
+  if (!pool) return new Ctor(n);
+  let buf = pool.get(key);
+  const bytes = n * Ctor.BYTES_PER_ELEMENT;
+  if (!buf || buf.byteLength < bytes) { buf = new ArrayBuffer(Math.max(bytes, 2 * (buf?.byteLength ?? 0), 4096)); pool.set(key, buf); }
+  return new Ctor(buf, 0, n);
+}
 // NYC 7cf4ce7, city-grid.js::addRideMesh: profiles opt in, actual world-space slopes own transitions.
 const transitionOf = (capabilities, plane) => capabilities.transition === 'slope'
   ? Math.hypot(plane?.dx ?? 0, plane?.dz ?? 0) > 1e-6 : capabilities.transition === true;
@@ -425,6 +437,7 @@ function beginCompactSupport() {
   if (!ownedRide || N.ride !== ownedRide || supportCertificate) return null;
   const state = { records: new WeakSet(), batches: new WeakMap() };
   supportCertificate = state;
+  packScratch = new Map(); packScratch.busy = false;
   const token = Object.freeze({
     registry: ownedRide,
     tops: ownedRide.tops,
@@ -437,6 +450,7 @@ function beginCompactSupport() {
     },
     release() {
       if (supportCertificate === state) supportCertificate = null;
+      packScratch = null;
       state.records = null; state.batches = null;
       weakSetDelete(compactSupportTokens, token);
     }
@@ -467,15 +481,23 @@ function addTrianglesPacked(pos, idx, surface, options) {
   const length = idx ? idx.length : pos.length / 3;
   const vertexCount = Math.ceil(pos.length / 3);
   batch.reserve(Math.floor(length / 3), vertexCount);
+  const pooled = packScratch !== null && !packScratch.busy;
+  if (pooled) packScratch.busy = true;
+  try { return packTriangles(pos, idx, options, batch, tops, registered, length, vertexCount, run, pooled); }
+  finally { if (pooled) packScratch.busy = false; }
+}
+function packTriangles(pos, idx, options, batch, tops, registered, length, vertexCount, run, pooled) {
+  const S = pooled ? scratchView : (key, Ctor, n) => new Ctor(n);
+  let flipA = 0, flipE = 0;
   const { facet, ids, slope } = batch, B = batch.pos;
-  const local = new Int32Array(vertexCount).fill(-1); // mesh vertex -> batch vertex
+  const local = S('local', Int32Array, vertexCount).fill(-1); // mesh vertex -> batch vertex
   const vid = (v) => {
     let b = local[v];
     if (b < 0) { b = local[v] = batch.vertices++; B[b * 3] = pos[v * 3]; B[b * 3 + 1] = pos[v * 3 + 1]; B[b * 3 + 2] = pos[v * 3 + 2]; }
     return b;
   };
-  const vertexIds = new Int32Array(vertexCount).fill(-1);
-  let slots = 1024, slotX = new Float64Array(slots), slotZ = new Float64Array(slots), slotId = new Int32Array(slots).fill(-1), interned = 0;
+  const vertexIds = S('vids', Int32Array, vertexCount).fill(-1);
+  let slots = 1024, slotX = S('sx0', Float64Array, slots), slotZ = S('sz0', Float64Array, slots), slotId = S('si0', Int32Array, slots).fill(-1), interned = 0;
   const slotOf = (x, z) => {
     BITS[0] = x; let h = Math.imul(WORDS[0] ^ 0x9e3779b9, 0x85ebca6b) ^ WORDS[1];
     BITS[0] = z; h = Math.imul(h ^ WORDS[0], 0xc2b2ae35) ^ Math.imul(WORDS[1], 0x27d4eb2f);
@@ -490,15 +512,15 @@ function addTrianglesPacked(pos, idx, surface, options) {
     slotX[s] = x; slotZ[s] = z; slotId[s] = interned;
     if (++interned * 2 > slots) {
       const ox = slotX, oz = slotZ, oid = slotId;
-      slots *= 2; slotX = new Float64Array(slots); slotZ = new Float64Array(slots); slotId = new Int32Array(slots).fill(-1);
+      slots *= 2; flipA ^= 1; slotX = S('sx' + flipA, Float64Array, slots).fill(0); slotZ = S('sz' + flipA, Float64Array, slots).fill(0); slotId = S('si' + flipA, Int32Array, slots).fill(-1);
       for (let o = 0; o < oid.length; o++) if (oid[o] >= 0) {
         const n = slotOf(ox[o], oz[o]); slotX[n] = ox[o]; slotZ[n] = oz[o]; slotId[n] = oid[o];
       }
     }
     return interned - 1;
   };
-  const edgeHead = new Int32Array(vertexCount).fill(-1);
-  let edgeTo = new Int32Array(64), edgeNext = new Int32Array(64), edgeRecord = new Int32Array(64), edges = 0;
+  const edgeHead = S('head', Int32Array, vertexCount).fill(-1);
+  let edgeTo = S('to0', Int32Array, 64), edgeNext = S('nx0', Int32Array, 64), edgeRecord = S('rc0', Int32Array, 64), edges = 0;
   const edgeGet = (from, to) => {
     for (let e = edgeHead[from]; e >= 0; e = edgeNext[e]) if (edgeTo[e] === to) return edgeRecord[e];
     return -1;
@@ -506,7 +528,7 @@ function addTrianglesPacked(pos, idx, surface, options) {
   const edgeSet = (from, to, r) => {
     for (let e = edgeHead[from]; e >= 0; e = edgeNext[e]) if (edgeTo[e] === to) { edgeRecord[e] = r; return; }
     if (edges === edgeTo.length) {
-      const to2 = new Int32Array(edges * 2), next2 = new Int32Array(edges * 2), rec2 = new Int32Array(edges * 2);
+      flipE ^= 1; const to2 = S('to' + flipE, Int32Array, edges * 2), next2 = S('nx' + flipE, Int32Array, edges * 2), rec2 = S('rc' + flipE, Int32Array, edges * 2);
       to2.set(edgeTo); next2.set(edgeNext); rec2.set(edgeRecord); edgeTo = to2; edgeNext = next2; edgeRecord = rec2;
     }
     edgeTo[edges] = to; edgeNext[edges] = edgeHead[from]; edgeRecord[edges] = r; edgeHead[from] = edges++;
